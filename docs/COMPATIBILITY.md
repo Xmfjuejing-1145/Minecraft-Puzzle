@@ -61,7 +61,7 @@ python3 tools/compat_scan.py "/path/to/mods" --max-missing=35000
 - **PulMod（Minecraft Puzzle 原生）模组**：完整；
 - **Fabric 模组**：loader / lifecycle / 网络 / 注册表可用；Fabric API 的渲染、按键、Transfer 等模块缺失；
 - **NeoForge 模组**：只覆盖"注册 + 事件"的最小面；大型模组会在链接期失败；
-- **Forge 模组**：仅识别，不加载。
+- **Forge 模组**：仅识别，不加载（此为 2026-11 扫描时状态；2026-12-18 起已进入最小闭环，见文末「Forge API 层最小闭环」）。
 
 ## 提升路径（按扫描结果排序）
 
@@ -144,3 +144,27 @@ python3 tools/reference_check.py --only matrix-server,world
 - `ArgumentTypeCompat.repair()` 在 `BuiltInRegistries.bootStrap` 末尾把缺失的映射补注册进
   命令参数类型注册表；
 - 诊断开关：`-Dpuzzle.debug.commands=true`（打印节点/参数类型解码信息）。
+
+## Forge API 层最小闭环（2026-12-18，M4.1）
+
+Forge 50+（1.20.6 起）运行时使用 Mojmap，1.21.1 Forge 模组与 Puzzle 运行的游戏命名空间一致，
+因此不需要重映射：`ForgeAdapter` 读取 `META-INF/mods.toml`，扫描 `@Mod` / `@Mod.EventBusSubscriber`，
+由 `forge-shim` 提供 `net.minecraftforge.*` 最小 API。
+
+当前**已提供**（可按真实模组签名编译、在加载期被调用）：
+
+| 模块 | 类 |
+|---|---|
+| 事件总线 | `eventbus.api.IEventBus` / `Event` / `EventPriority` / `GenericEvent` / `@SubscribeEvent` / `IEventListener`，`eventbus.EventBus`（同步实现） |
+| 模组上下文 | `fml.common.Mod`（含 `@EventBusSubscriber`）、`fml.ModContainer`、`fml.ModList`、`fml.ModLoadingContext`、`fml.javafmlmod.FMLJavaModLoadingContext`、`common.MinecraftForge.EVENT_BUS` |
+| 生命周期事件 | `FMLCommonSetupEvent`、`FMLClientSetupEvent`、`FMLDedicatedServerSetupEvent`、`InterModEnqueueEvent`、`InterModProcessEvent`、`FMLLoadCompleteEvent`（`enqueueWork` 同步执行） |
+| 服务器事件 | `ServerAboutToStartEvent`、`ServerStartingEvent`、`ServerStartedEvent`、`ServerStoppingEvent`、`ServerStoppedEvent` |
+| 注册表 | `ForgeRegistries`（24 个常用 `IForgeRegistry` + `Keys`）、`IForgeRegistry`、`DeferredRegister`、`RegistryObject`、`RegisterEvent` |
+
+当前**未提供**（真实 Forge 模组链接期会因此失败）：Capability 体系、`SimpleChannel` 网络、
+`ForgeConfigSpec`、数据组件/附件、`ForgeEventFactory`、客户端注册事件（`RegisterClientExtensionsEvent` 等），
+以及 `net.minecraftforge.*` 的其余包。
+
+冒烟验证（`forge-demo`，`modId=forgedemo`）：服务端 `Done (3.559s)`、客户端离屏到标题界面，0 ERROR；
+`ForgeRegisterEventDriver` 对 90 个注册表投递 90 次，`forgedemo:puzzle_forge_item` 注册成功，
+模组总线 `FMLCommonSetupEvent` / `FMLLoadCompleteEvent` 与游戏总线 `ServerStartedEvent`（监听器与静态订阅两条路径）均有输出。

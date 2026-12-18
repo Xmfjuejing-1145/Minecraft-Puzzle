@@ -81,7 +81,7 @@ Minecraft Puzzle 的原生模组格式叫 **PulMod**，归档后缀为 **`.PulMo
 }
 ```
 
-Fabric / NeoForge 模组直接放入 `mods/` 即可；Forge 目前只做识别，不加载。
+Fabric / NeoForge 模组直接放入 `mods/` 即可；Forge 模组已支持最小闭环加载（`mods.toml` + `@Mod` + 事件总线 + `DeferredRegister` / `RegisterEvent` + FML 生命周期与服务器事件），完整 Forge API 仍在补齐中。
 
 ## 架构
 

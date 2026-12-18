@@ -159,7 +159,7 @@ if [ -f "$GAME_JAR_FOR_SHIMS" ]; then
     echo "[build] game jar: $GAME_JAR_FOR_SHIMS"
     SHIM_CP="build/classes:$CP:$GAME_JAR_FOR_SHIMS${MCLIBS:+:$MCLIBS}"
     mkdir -p build/fabric-api-classes
-    find fabric-api-shim/src neoforge-shim/src -name '*.java' > build/fabric-api-sources.txt
+    find fabric-api-shim/src neoforge-shim/src forge-shim/src -name '*.java' > build/fabric-api-sources.txt
     javac_build "$SHIM_CP" --release 21 -proc:none -encoding UTF-8 \
         -d build/fabric-api-classes @build/fabric-api-sources.txt
     cp -R build/fabric-api-classes/. build/classes/
@@ -242,4 +242,17 @@ if [ -f "$GAME_JAR" ]; then
     echo "built run-test/mods/neodemo.jar"
 else
     echo "skipping NeoForge demo mod"
+fi
+
+# Forge-format demo mod (DeferredRegister + mod/game event bus).
+if [ -f "$GAME_JAR" ]; then
+    mkdir -p build/forge-demo-classes
+    find forge-demo/src -name '*.java' > build/forge-demo-sources.txt
+    javac_build "$FABRIC_CP" --release 21 -proc:none -encoding UTF-8 \
+        -d build/forge-demo-classes @build/forge-demo-sources.txt
+    cp -R forge-demo/resources/. build/forge-demo-classes/
+    "$JAR_TOOL" --create --file run-test/mods/forgedemo.jar -C build/forge-demo-classes .
+    echo "built run-test/mods/forgedemo.jar"
+else
+    echo "skipping Forge demo mod"
 fi

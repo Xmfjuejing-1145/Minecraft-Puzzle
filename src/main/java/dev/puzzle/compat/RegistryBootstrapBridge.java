@@ -47,6 +47,7 @@ public final class RegistryBootstrapBridge {
         invokeFlush(game, "net.fabricmc.fabric.impl.registry.EarlyRegistryQueue", "early registry");
         invokeStatic(game, "net.neoforged.neoforge.registries.NewRegistryDriver", "fire", "new registries");
         invokeStatic(game, "net.neoforged.neoforge.registries.RegisterEventDriver", "fire", "register event");
+        invokeStatic(game, "net.minecraftforge.impl.ForgeRegisterEventDriver", "fire", "forge register event");
         try {
             dev.puzzle.compat.ArgumentTypeCompat.repair();
         } catch (Throwable failure) {
@@ -54,6 +55,7 @@ public final class RegistryBootstrapBridge {
         }
         invokeFlush(game, "net.neoforged.neoforge.registries.DeferredRegister", "deferred registry");
         invokeStatic(game, "net.neoforged.fml.event.lifecycle.LifecycleEventDriver", "fire", "lifecycle events");
+        invokeStatic(game, "net.minecraftforge.fml.event.lifecycle.ForgeLifecycleDriver", "fire", "forge lifecycle events");
         invokeFlush(game, "net.neoforged.neoforge.registries.DeferredRegister", "deferred registry");
     }
 

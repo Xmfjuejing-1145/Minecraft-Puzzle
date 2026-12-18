@@ -67,6 +67,12 @@ public final class Bootstrap {
         } catch (Throwable failure) {
             System.out.println("[Puzzle] client setup event failed: " + failure);
         }
+        try {
+            Class<?> driver = Class.forName("net.minecraftforge.fml.event.lifecycle.ForgeLifecycleDriver", true, game);
+            driver.getMethod("postClientSetup").invoke(null);
+        } catch (Throwable failure) {
+            System.out.println("[Puzzle] forge client setup event failed: " + failure);
+        }
     }
 
     private static void preInitCompatibility(GameClassLoader classLoader) {

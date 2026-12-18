@@ -4,6 +4,16 @@
 
 > ⚠️ **未完成（WIP）/ 实验性**：Minecraft Puzzle 仍处于早期开发阶段，功能不完整、存在大量已知问题，**请勿用于日常游玩**。本文档描述开发中状态，可能随时变化。
 
+## 未发布（Unreleased）
+
+### Forge API 层最小闭环（M4.1）
+
+- `ForgeAdapter`：完整读取 `META-INF/mods.toml`（`modLoader` / `[[mods]]` / `[[dependencies.x]]` / `[[mixins]]`），扫描 `@Mod`、`@Mod.EventBusSubscriber`（`modid` / `bus` / client-only）与 `@OnlyIn(Dist.CLIENT)`；`modLoader` 非 javafml/lowcodefml 时明确拒绝。Forge 50+ 运行时即 Mojmap，1.21.1 Forge 模组无需重映射。
+- 新增 `forge-shim/`：`net.minecraftforge.eventbus.api`（`IEventBus` / `EventBus` / `Event` / `@SubscribeEvent` …，`addListener(Consumer)` 用 TypeResolver 还原事件类型）、`net.minecraftforge.fml`（`@Mod`、`ModContainer`、`ModList`、`FMLJavaModLoadingContext`）、FML 生命周期事件、服务器生命周期事件、`ForgeRegistries` / `IForgeRegistry` / `DeferredRegister` / `RegistryObject` / `RegisterEvent`。
+- 加载链路：`GameClassLoader` 把 `net.minecraftforge.` 纳入 local-first；`ModLoaderImpl` 对 `Platform.FORGE` 走 `ForgeLoaderSupport`（每模组独立事件总线、构造器注入 `IEventBus` / `ModContainer` / `FMLJavaModLoadingContext` / `Dist`、`@Mod.EventBusSubscriber` 静态订阅）；`RegistryBootstrapBridge` 驱动 `ForgeRegisterEventDriver` 与 `ForgeLifecycleDriver`；`FabricLifecycleHooks` 把服务器生命周期转发到 `MinecraftForge.EVENT_BUS`；`Bootstrap.fireClientSetup` 触发 `FMLClientSetupEvent`。
+- 新增 `forge-demo/`（`modId=forgedemo`）：`DeferredRegister` 注册物品 + `FMLCommonSetupEvent` / `FMLLoadCompleteEvent` 模组总线监听 + `MinecraftForge.EVENT_BUS` 监听 `ServerStartedEvent`，在服务端与客户端离屏冒烟中均验证通过（0 ERROR）。
+- `Launch`：客户端主类替换新增 `cpw.mods.bootstraplauncher.` / `cpw.mods.modlauncher.` 前缀，NeoForge/Forge 合并版版本 json 可直接启动不再需要改 `mainClass`。
+
 ## 0.1.0 — 首个可交付版本
 
 ### 加载与运行时

@@ -40,6 +40,16 @@
 
 在 M3 的基础上处理 Forge 的补丁差异与 SRG 历史问题。工作量最大、优先级最低。
 
+- [x] Forge 50+（1.20.6 起）运行时即用 Mojmap：1.21.1 Forge 模组**无需重映射**，只需元数据翻译 + shim
+- [x] `mods.toml` 解析（javafml / `[[mods]]` / `[[dependencies.x]]` / `[[mixins]]`）+ `@Mod` / `@Mod.EventBusSubscriber` / `@OnlyIn` 扫描
+- [x] `net.minecraftforge.eventbus.api` 事件总线（`IEventBus` / `EventBus` / `@SubscribeEvent` / `addListener(Consumer)` 用 TypeResolver 还原事件类型）
+- [x] 每模组事件总线（`FMLJavaModLoadingContext` / `ModList` / `ModContainer`）+ 共享游戏总线 `MinecraftForge.EVENT_BUS`
+- [x] `DeferredRegister` / `RegistryObject` / `ForgeRegistries` + `RegisterEvent` 驱动
+- [x] FML 生命周期事件（`FMLCommonSetupEvent` / `FMLClientSetupEvent` / `FMLDedicatedServerSetupEvent` / `InterModEnqueueEvent` / `InterModProcessEvent` / `FMLLoadCompleteEvent`）
+- [x] 服务器生命周期事件（`ServerAboutToStart` / `ServerStarting` / `ServerStarted` / `ServerStopping` / `ServerStopped`）桥接到 `MinecraftForge.EVENT_BUS`
+- [ ] Capability / 网络（`SimpleChannel`）/ 配置（`ForgeConfigSpec`）/ 数据组件 / 事件结果与可取消语义的完整还原
+- [ ] 验收（下一阶段）：一个真实小型 Forge 模组（非 demo）能完整初始化
+
 ## M5 — 客户端与性能
 
 - [ ] 客户端启动验证（资源索引、natives、窗口）
@@ -55,7 +65,7 @@
 
 ---
 
-## 状态（2026-10-31，0.1.0）
+## 状态（2026-12-18，0.1.0）
 
 | 里程碑 | 状态 |
 |---|---|
@@ -67,6 +77,7 @@
 | M2 Fabric：渲染 / 按键模块 | ❌ |
 | M3 NeoForge：`@Mod` / 事件总线 / DeferredRegister | ✅ |
 | M3 NeoForge：数据组件、网络 payload、能力 | ❌ |
-| M4 Forge | ❌（识别 + 说明） |
-| 客户端启动 | ✅（macOS arm64，到主菜单） |
+| M4 Forge：`mods.toml` / `@Mod` / 事件总线 / DeferredRegister / RegisterEvent / FML 生命周期 | ✅（最小闭环 M4.1） |
+| M4 Forge：Capability / 网络 / Config / 真实模组验收 | ❌ |
+| 客户端启动 | ✅（macOS arm64，到主菜单；Windows x64 离屏到标题界面） |
 | 内嵌 jar / access widener | ❌ |

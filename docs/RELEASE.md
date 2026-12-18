@@ -61,7 +61,7 @@ RIR 目前 11/11 场景通过（含服务端/客户端矩阵、单机进世界�
 
 ## 已知限制（开发中，未完成）
 
-- **Forge** 仍为“识别 + 说明”，不加载（Forge API 层未实现）。
+- **Forge** 已进入最小闭环（M4.1）：`mods.toml`（javafml）解析、`@Mod` 构造、每模组事件总线、`DeferredRegister` / `RegisterEvent`、FML 生命周期与服务器事件；面向真实整合包的 Forge API（网络、Capability、Config、数据组件等）仍未实现。
 - 真实整合包（197 模组）真机冒烟：4 个模组初始化失败（balm、moonlight、mousetweaks、modernfix）、
   21 项事件监听失败（xaero/OPAC 服务端数据、TerraBlender 生物群系、部分渲染/物品渲染事件等）、
   2 项事件订阅失败；部分模组内容因此不可用。

@@ -112,7 +112,8 @@ public final class ModLoaderImpl implements Loader {
             System.out.println("[Puzzle] subscribers of " + mod.id() + ": " + mod.entrypoints("subscriber")
                     + " client=" + mod.entrypoints("subscriberClient"));
         }
-        if (mod.platform() != dev.puzzle.adapter.Platform.NEOFORGE) {
+        if (mod.platform() != dev.puzzle.adapter.Platform.NEOFORGE
+                && mod.platform() != dev.puzzle.adapter.Platform.FORGE) {
             return;
         }
         java.util.List<String> names = new java.util.ArrayList<>(mod.entrypoints("subscriber"));
@@ -122,8 +123,11 @@ public final class ModLoaderImpl implements Loader {
         if (names.isEmpty()) {
             return;
         }
+        String supportClass = mod.platform() == dev.puzzle.adapter.Platform.FORGE
+                ? "net.minecraftforge.impl.ForgeLoaderSupport"
+                : "net.neoforged.impl.NeoForgeLoaderSupport";
         try {
-            Class<?> support = Class.forName("net.neoforged.impl.NeoForgeLoaderSupport", true, classLoader);
+            Class<?> support = Class.forName(supportClass, true, classLoader);
             support.getMethod("registerSubscribers", ClassLoader.class, String.class, java.util.List.class)
                     .invoke(null, classLoader, mod.id(), names);
         } catch (Throwable failure) {
@@ -164,8 +168,12 @@ public final class ModLoaderImpl implements Loader {
         ClassLoader previousContext = Thread.currentThread().getContextClassLoader();
         Thread.currentThread().setContextClassLoader(PlatformContextClassLoader.of(mod.platform(), classLoader));
         try {
-            if (mod.platform() == dev.puzzle.adapter.Platform.NEOFORGE) {
-                Class<?> support = Class.forName("net.neoforged.impl.NeoForgeLoaderSupport", true, classLoader);
+            if (mod.platform() == dev.puzzle.adapter.Platform.NEOFORGE
+                    || mod.platform() == dev.puzzle.adapter.Platform.FORGE) {
+                String supportClass = mod.platform() == dev.puzzle.adapter.Platform.FORGE
+                        ? "net.minecraftforge.impl.ForgeLoaderSupport"
+                        : "net.neoforged.impl.NeoForgeLoaderSupport";
+                Class<?> support = Class.forName(supportClass, true, classLoader);
                 support.getMethod("instantiate", String.class, ClassLoader.class, String.class)
                         .invoke(null, entrypoint, classLoader, mod.id());
                 log("initialised " + mod.id());

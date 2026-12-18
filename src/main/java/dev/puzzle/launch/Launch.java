@@ -73,9 +73,12 @@ public final class Launch {
 
         String mainClass = options.target == Target.SERVER ? "net.minecraft.server.Main" : install.clientMainClass();
         if (options.target == Target.CLIENT && mainClass != null
-                && (mainClass.startsWith("net.fabricmc.") || mainClass.startsWith("net.neoforged."))) {
-            // Version JSONs from Fabric/NeoForge launchers point at their own bootstrap class
-            // (e.g. Fabric's KnotClient), which Puzzle replaces with its built-in loaders.
+                && (mainClass.startsWith("net.fabricmc.") || mainClass.startsWith("net.neoforged.")
+                        || mainClass.startsWith("cpw.mods.bootstraplauncher.")
+                        || mainClass.startsWith("cpw.mods.modlauncher."))) {
+            // Version JSONs from Fabric/NeoForge/Forge launchers point at their own bootstrap class
+            // (e.g. Fabric's KnotClient or NeoForge's BootstrapLauncher), which Puzzle replaces with
+            // its built-in loaders.
             System.out.println("[Puzzle] client main class " + mainClass
                     + " replaced by net.minecraft.client.main.Main");
             mainClass = "net.minecraft.client.main.Main";

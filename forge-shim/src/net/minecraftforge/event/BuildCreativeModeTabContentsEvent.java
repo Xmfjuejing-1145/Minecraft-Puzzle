@@ -74,7 +74,7 @@ public final class BuildCreativeModeTabContentsEvent extends Event implements IM
 
     public void accept(Supplier<? extends ItemLike> item) {
         if (item != null) {
-            accept(new ItemStack(item.get()));
+            accept(item.get());
         }
     }
 

@@ -37,6 +37,16 @@
 - **真实模组矩阵**：`MouseTweaks-forge-mc1.21-2.26`、`guiscalekeys-forge-1.21.1-1.0.0.1`、`tagtooltips-forge-1.21.1-1.2.0`、`1.21.1-macrokeybinds-1.3.1`、`DayCount-1.6.2-Forge-mc1.21` 五个模组离屏客户端全部加载并注册五个按键、读取 DayCount 配置到 `Loading daycount client config`、`title screen reached at tick 35`，0 ERROR；服务端 `tagtooltips` / `mousetweaks` 按 `clientSideOnly` 跳过，`Done (1.121s)!`。`CoordinatesDisplay-forge-13.2.0` 依赖外置 BoxLib，暂移出独立矩阵。
 - **文档**：`docs/FORGE_COMPAT.md` 更新 F1–F3 状态、API 分层与下一步；`docs/COMPATIBILITY.md`、`docs/HANDOVER.md` §17 同步。
 
+### Forge 兼容第三批：事件桥主体、渲染期事件、客户端构造时序对齐
+
+- **EventBus**：新增 `HasResult` 接口与 `Event.Result { DENY, DEFAULT, ALLOW }`，`Event.hasResult()` 按接口判定。
+- **服务端事件桥**：`TickEvent.ServerTickEvent` / `LevelTickEvent` / `PlayerTickEvent`（Pre/Post，逐层逐玩家）、`PlayerEvent.PlayerLoggedInEvent` / `PlayerLoggedOutEvent`（`PlayerList` 补丁）、`LivingHurtEvent` / `LivingDeathEvent`（`LivingEntity.hurt` 补丁，改量与取消生效）、`BlockEvent.BreakEvent`（`ServerPlayerGameMode.useItemOn` 补丁，取消即拒绝破坏）、`RegisterCommandsEvent`、`TagsUpdatedEvent`，新增 `EntityEvent` / `LivingEvent` / `PlayerInteractEvent` 类层次。
+- **客户端**：`RenderTooltipEvent.GatherComponents` 真正触发（`ItemStack.getTooltipLines` 注入，vanilla `Component` 与 `Either<FormattedText, TooltipComponent>` 双向转换）、`CustomizeGuiOverlayEvent.Chat`（`ChatComponent.render` 偏移生效）、`ScreenEvent.Init.Post`（`Screen.init` RETURN）；新增 `ForgeClientEvents` 与 `RegisterClientCommandsEvent` 形状类。
+- **创造模式标签页**：`BuildCreativeModeTabContentsEvent` 真正触发（`accept(ItemStack/ItemLike/Supplier)`），无监听器时零影响。
+- **客户端构造时序**：改为**客户端侧所有 Forge 模组统一延迟到 `Minecraft.<init>`（`ClientInit`）构造**，对齐真实 Forge `ClientModLoader` 时序（CoordinatesDisplay 的 `Minecraft.getInstance()` NPE 因此消除）；构造后补发 `RegisterEvent` 与 `DeferredRegister.flushAll`。专用服务端保持 bootstrap 期构造。
+- **vanilla 侧补方法**：`BucketItem.getFluid()`、`EntityType.getTags()` 通过运行时补丁提供（Forge 用 AT 加的方法）；新增 `ForgeMod` 最小桩与 `ObfuscationReflectionHelper`。
+- **验证**：服务端 6 个 Forge 模组加载 `Done (1.328s)!`，事件桥实跑 `[ForgeDemo] commands registering` / `tags updated` / `level tick` / `server tick`；离屏客户端六模组 + BoxLib 全部构造、13 个按键注册、`title screen reached at tick 37`、0 ERROR；`[ForgeDemo] screen init post` / `tooltip gather fired` / `tooltip probe lines=1` 证明渲染期事件确有派发。
+
 ## 0.1.0 — 首个可交付版本
 
 ### 加载与运行时

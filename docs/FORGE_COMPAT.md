@@ -68,6 +68,24 @@
 | `src/main/java/dev/puzzle/compat/KeyMappingCompat.java` | 同时补 NeoForge 与 Forge（`net/minecraftforge/client/settings/IKeyConflictContext` + `KeyModifier`）两套 `KeyMapping` 构造描述符，`NoSuchMethodError` 消除 |
 | `forge-demo/` | 新增 `PriorityDemoEvent` / `CancelableDemoEvent` / `UnregisterDemoEvent` 与 `ForgeDemo` F1 验收（优先级、取消、receiveCanceled、注销、DistExecutor） |
 
+**F2/F3 第三批（事件桥主体 + 渲染桥 + vanilla 侧补方法）**
+
+| 位置 | 作用 |
+|---|---|
+| `forge-shim/.../eventbus/api/HasResult.java`、`Event.java` | `Event.Result { DENY, DEFAULT, ALLOW }` 与 `HasResult` 接口，`Event.hasResult()` 按接口判定 |
+| `forge-shim/.../event/TickEvent.java` + `impl/ForgeEvents.java` | `ServerTickEvent` / `LevelTickEvent`（逐 `ServerLevel`）/ `PlayerTickEvent`（逐玩家）Pre/Post 真正触发 |
+| `forge-shim/.../event/entity/living/*`、`event/entity/player/*`、`event/level/BlockEvent.java`、`event/EntityEvent.java` | `LivingEvent` / `LivingHurtEvent` / `LivingDeathEvent`、`PlayerEvent.PlayerLoggedInEvent` / `PlayerLoggedOutEvent`、`PlayerInteractEvent`、`BlockEvent.BreakEvent` |
+| `forge-shim/.../event/RegisterCommandsEvent.java`、`event/TagsUpdatedEvent.java` | 命令注册与标签重载事件，已接触发点 |
+| `src/main/java/dev/puzzle/compat/GameEventCompat.java` | 在 `ServerPlayerGameMode.useItemOn` 注入 `BlockEvent.BreakEvent`（取消即拒绝破坏并回调 `Exp` 掉落）；`LivingEntity.hurt` 注入 `LivingHurtEvent`（改量/取消生效）与 `LivingDeathEvent` |
+| `src/main/java/dev/puzzle/compat/ForgePlayerEventCompat.java` | `PlayerList.placeNewPlayer` / `remove` 注入登录/登出事件（Fabric shim 无 `ServerPlayConnectionEvents`，直接补丁原版入口） |
+| `src/main/java/dev/puzzle/compat/ForgeCommandsCompat.java`、`ForgeTagsUpdatedCompat.java` | 命令注册阶段与标签更新阶段投递 `RegisterCommandsEvent` / `TagsUpdatedEvent` |
+| `fabric-api-shim/.../ForgeItemStackTooltipMixin.java`、`ForgeChatComponentMixin.java`、`ForgeScreenInitMixin.java` | `ItemStack.getTooltipLines` → `RenderTooltipEvent.GatherComponents`（vanilla `Component` 与 `Either<FormattedText, TooltipComponent>` 互转）；`ChatComponent.render` → `CustomizeGuiOverlayEvent.Chat`（`posX/posY` 生效）；`Screen.init` RETURN → `ScreenEvent.Init.Post` |
+| `forge-shim/.../impl/ForgeClientEvents.java`、`impl/ForgeCreativeTabDriver.java`、`event/BuildCreativeModeTabContentsEvent.java` | 客户端事件桥入口；创造模式标签页内容事件真正触发（`accept(ItemStack/ItemLike/Supplier)`，无监听器时零影响） |
+| `forge-shim/.../client/event/RegisterClientCommandsEvent.java` | 客户端命令注册事件（BoxLib 依赖），已保形状 |
+| `src/main/java/dev/puzzle/compat/BucketItemFluidCompat.java`、`EntityTypeGetTagsCompat.java` | Forge 给 vanilla 类加的方法：`BucketItem.getFluid()`（读私有 `content`）、`EntityType.getTags()`（`wrapAsHolder(this).tags()`），均为运行时补丁 |
+| `src/main/java/dev/puzzle/boot/ModLoaderImpl.java` | **客户端侧所有 Forge 模组统一延迟到 `ClientInit` 构造**（对齐真实 Forge 的 `ClientModLoader` 时序）；构造后补发 `RegisterEvent`（`fireForLateBuses`）与 `DeferredRegister.flushAll` |
+| `forge-shim/.../common/ForgeMod.java`、`utility/ObfuscationReflectionHelper.java` | `ForgeMod` 最小桩、`ObfuscationReflectionHelper`（`findField/getPrivateValue/setPrivateValue`） |
+
 ### 1.3 验证基线（2026-12-18）
 
 - **`forge-demo` 服务端**（`run-test`）：`Done (3.559s)`；`[ForgeDemo] constructed` → `registered 2 Forge event subscriber class(es)` → `registered forgedemo:puzzle_forge_item` → `common setup, item present=true` → `load complete (MOD bus subscriber)` → `registry lookup=forgedemo:puzzle_forge_item` → `server started` + game-bus subscriber 触发；无异常。
@@ -86,6 +104,12 @@
   - `DayCount` 原先的 `NoSuchMethodError: KeyMapping.<init>(String, IKeyConflictContext, Type, int, String)` 已通过 `KeyMappingCompat` 补 Forge 描述符解决。
   - `CoordinatesDisplay-forge-13.2.0.jar` 依赖外置库 BoxLib（`dev.boxadactle.boxlib.gui.config.BOptionScreen`），作为非独立样本移出当前矩阵；需另补 BoxLib 后再纳入。
   - `mousetweaks.mixins.json` 声明 `compatibilityLevel: JAVA_17` 仅打印无害 Mixin WARN；三个 demo 模型缺失 `FileNotFoundException` WARN 与 `EntityModelLayerImpl` 探针提示为既有现象。
+- **第三批（六个真实模组 + BoxLib，2026-12-18）**：
+  - 服务端（`macrokeybinds` / `daycount` / `guiscalekeys` / `boxlib` / `coordinatesdisplay` / `forgedemo`，`clientSideOnly` 的 `mousetweaks` / `tagtooltips` 跳过）：`Done (1.328s)!`；事件桥实跑 `[ForgeDemo] commands registering`、`[ForgeDemo] tags updated`、`[ForgeDemo] level tick`、`[ForgeDemo] server tick`。
+  - 离屏客户端：六个真实模组全部构造（`fired late forge lifecycle events for <mod>`），`RegisterKeyMappingsEvent` 注册 **13** 个按键（含 CoordinatesDisplay 的 8 个 `key.coordinatesdisplay.*`），新 mixin `ForgeItemStackTooltipMixin` / `ForgeChatComponentMixin` / `ForgeScreenInitMixin` 全部注入，`title screen reached at tick 37`，**0 ERROR / 0 Exception**。
+  - 新增事件实测：`[ForgeDemo] screen init post (RealmsNotificationsScreen)` / `(TitleScreen)`、`[ForgeDemo] tooltip gather fired (no crash)`、`tooltip probe lines=1`（`RenderTooltipEvent.GatherComponents` 与 `ScreenEvent.Init.Post` 确有派发）。
+  - `CoordinatesDisplay` 由 BoxLib 支撑后不再 NPE，配置屏扩展点与按键全部就绪；**它没有声明 `clientSideOnly`，专用服务端构造期访问 `Minecraft` 实例仍会失败**（Puzzle 记录 `mod coordinatesdisplay failed ...` 并继续启动，不致命；真实 Forge 也不会让这类模组跑在专用服务端）。
+  - 已知限制：`PlayerTickEvent` 尚未在「有玩家进服」场景实测（离屏客户端不进世界、专用服务端无玩家）；`RegisterClientCommandsEvent` 仅保形状无触发桥；`BuildCreativeModeTabContentsEvent` 的刷新路径只在进服后触发（无头矩阵无法覆盖）。
 - **构建注意**：`./build.sh` 需设置 `PUZZLE_VERSION_JSON` 指向 1.21.1-NeoForge 版本 json（显式依赖 `authlib:6.0.54`）；不设时库去重会选到 `.minecraft/libraries` 里的 `authlib-7.0.63`（record 版 `GameProfile`，无 `getName()`），导致 neoforge-shim 的两处既有代码编译失败（与 Forge 改动无关）。
 
 ## 2. 目标与边界
@@ -154,8 +178,8 @@ mods/*.jar
 |---|---|---|---|
 | P0 启动链 | 能被识别、实例化、跑完生命周期 | `mods.toml`、`@Mod`、`FMLJavaModLoadingContext`、`IEventBus` / `addListener(Consumer)`、`@SubscribeEvent`、`FML*Event`、`ModList` / `ModContainer`、`Dist`、`clientSideOnly`、`Manifest MixinConfigs` | ✅ 已覆盖（Mouse Tweaks、TagTooltips、DayCount 等 5 个真实模组验证） |
 | P1 注册与通用 API | 能注册内容、查注册表、不崩 | `DeferredRegister`（`createOptional` / `makeRegistry` / `RegistryHolder`）、`RegistryObject.create(...)`、`IForgeRegistry` 全量方法、`RegisterEvent.getForgeRegistry()`、`DistExecutor`、`ModLoadingContext.registerConfig` / `registerConfigScreen` / `ForgeConfigSpec`、`InterModComms`、`ObfuscationReflectionHelper`、`FMLEnvironment` / `FMLPaths` | ◐ 配置（ForgeConfigSpec + TOML + ModConfigEvent）、DistExecutor、InterModComms、FMLPaths/Environment 已落地；`DeferredRegister` 注册事件语义、ObfuscationReflectionHelper 待补 |
-| P2 通用事件 | 常见玩法 mod 的监听器能收到事件并运行 | `TickEvent.*`、`PlayerEvent.*`、`Living*Event`、`BlockEvent.BreakEvent / PlaceEvent`、`PlayerInteractEvent.*`、`BuildCreativeModeTabContentsEvent`、`LootTableLoadEvent`、`AttachCapabilitiesEvent`、`RegisterCommandsEvent`、`TagsUpdatedEvent` | ◐ `TickEvent.ClientTickEvent` 已触发；`Server/Level/PlayerTickEvent` 与 `BuildCreativeModeTabContentsEvent` 仅类形状；其余 ✗ |
-| P3 扩展面 | 物品 / 方块 / 流体 / 能力 / 网络 / 客户端渲染 | `ScreenEvent`（Mouse + Key 已接）、`IItemHandler` / `ItemStackHandler` / `ItemHandlerHelper`、`FluidStack` / `FluidType` / `FluidUtil`、`Capability` / `RegisterCapabilitiesEvent` / `ForgeCapabilities`、`SimpleChannel` / `NetworkRegistry`、`client.event.*` 其余、`client.model.*`、`RenderGuiOverlayEvent` / `RenderLevelStageEvent` | ◐ `ScreenEvent`（鼠标 + 键盘）、`RegisterKeyMappingsEvent`、`InputEvent`（Key / MouseButton）、`ClientPlayerNetworkEvent` 已接；`RenderTooltipEvent.GatherComponents`、`CustomizeGuiOverlayEvent.Chat` 仅类形状；能力/网络/流体 ✗ |
+| P2 通用事件 | 常见玩法 mod 的监听器能收到事件并运行 | `TickEvent.*`、`PlayerEvent.*`、`Living*Event`、`BlockEvent.BreakEvent / PlaceEvent`、`PlayerInteractEvent.*`、`BuildCreativeModeTabContentsEvent`、`LootTableLoadEvent`、`AttachCapabilitiesEvent`、`RegisterCommandsEvent`、`TagsUpdatedEvent` | ◐ `Server/Level/PlayerTickEvent`、`PlayerLoggedIn/Out`、`LivingHurt/Death`、`BlockEvent.BreakEvent`、`RegisterCommandsEvent`、`TagsUpdatedEvent`、`BuildCreativeModeTabContentsEvent` 已接；`PlayerInteractEvent` 已建类、`PlaceEvent`/`LootTableLoadEvent`/`AttachCapabilitiesEvent` ✗ |
+| P3 扩展面 | 物品 / 方块 / 流体 / 能力 / 网络 / 客户端渲染 | `ScreenEvent`（Mouse + Key + Init）、`IItemHandler` / `ItemStackHandler` / `ItemHandlerHelper`、`FluidStack` / `FluidType` / `FluidUtil`、`Capability` / `RegisterCapabilitiesEvent` / `ForgeCapabilities`、`SimpleChannel` / `NetworkRegistry`、`client.event.*` 其余、`client.model.*`、`RenderGuiOverlayEvent` / `RenderLevelStageEvent` | ◐ `ScreenEvent`（鼠标/键盘/Init）、`RenderTooltipEvent.GatherComponents`、`CustomizeGuiOverlayEvent.Chat`、`RegisterKeyMappingsEvent`、`InputEvent`、`ClientPlayerNetworkEvent` 已接；能力/网络/流体与渲染阶段事件 ✗ |
 | P4 工具 / 数据 | datagen、loot modifier、world modifier、gametest、permission | `common.data.*`、`common.loot.*`、`common.world.*`、`server.permission.*`、`gametest.*` | ✗ 低优先级，按需桩化 |
 
 参考件包规模（顶层类，不含内部类）：`event/entity` 70、`fml/loading` 63、`client/model` 63、`client/event` 52、`common/util` 32、`fml` 31、`common/extensions` 31、`common` 30、`common/crafting` 26、`registries` 25、`event` 23、`network` 20、`eventbus` 16。
@@ -180,19 +204,18 @@ mods/*.jar
 4. **默认容器修复**：`registerSubscribers` 先于 `instantiate` 时会给容器留一份空 bus，`instantiate` 先补 bus 再构造；`container.setMod(instance)` 已写入。
 5. `net.minecraftforge.common.ForgeMod` 最小桩与 `net.minecraftforge.common.util.*` 常用类（`FakePlayerFactory` 等），按真实模组需求增补。
 
-### F2 事件桥 + 配置（核心完成）
+### F2 事件桥 + 配置（主体完成）
 
-- 已接桥：✅ 服务端 `Server*`、✅ `TickEvent.ClientTickEvent.Pre/Post`（`ClientTickBridge`）、✅ `InputEvent.Key` / `InputEvent.MouseButton.Pre/Post`（`ForgeKeyboardHandlerMixin` / `ForgeMouseHandlerMixin`）、✅ `ClientPlayerNetworkEvent.LoggingIn/LoggingOut`（`ClientPacketListenerMixin`；`Clone` 预留入口）。
-- 仅类形状、尚未接触发桥：`TickEvent.ServerTickEvent` / `LevelTickEvent` / `PlayerTickEvent`、`BuildCreativeModeTabContentsEvent`、`CustomizeGuiOverlayEvent.Chat`、`RenderTooltipEvent.GatherComponents`（NeoForge 侧对应事件也暂无 fire 点）。
-- 待补：`RegisterCommandsEvent`、`PlayerEvent.*`、`LivingDeathEvent` / `LivingDamageEvent` / `LivingHurtEvent`、`BlockEvent.BreakEvent` / `PlaceEvent`、`PlayerInteractEvent.*`、`TagsUpdatedEvent`。
-- `ForgeConfigSpec`：✅ `Builder.define / defineInRange / defineList / comment / translation / push / pop / build / configure` + `ModLoadingContext.registerConfig` + `ForgeLifecycleDriver` 读取 `config/<modid>-<type>.toml` 并投递 `ModConfigEvent.Loading/Reloading`；DayCount 的 `daycount-client.toml` 已实测读取并触发监听器（`Loading daycount client config`）。
+- 已接桥：✅ 服务端 `Server*`、✅ `TickEvent.ClientTickEvent` / `ServerTickEvent` / `LevelTickEvent` / `PlayerTickEvent`（Pre/Post）、✅ `InputEvent.Key` / `InputEvent.MouseButton`、✅ `ClientPlayerNetworkEvent.LoggingIn/LoggingOut`、✅ `PlayerEvent.PlayerLoggedInEvent/PlayerLoggedOutEvent`、✅ `LivingHurtEvent` / `LivingDeathEvent`、✅ `BlockEvent.BreakEvent`、✅ `RegisterCommandsEvent`、✅ `TagsUpdatedEvent`、✅ `BuildCreativeModeTabContentsEvent`。
+- 待补：`BlockEvent.PlaceEvent`、`PlayerInteractEvent` 触发点、`LootTableLoadEvent`、`AttachCapabilitiesEvent`、`RegisterCommandsEvent` 之外的命令类事件。
+- `ForgeConfigSpec`：✅ 见 F1；DayCount 的 `daycount-client.toml` 已实测读取并触发 `ModConfigEvent`。
 
-### F3 客户端事件与渲染（首批完成）
+### F3 客户端事件与渲染（主体完成）
 
-- ✅ `RegisterKeyMappingsEvent`（`ForgeLifecycleDriver.postClientSetup()` 开头发出，委托 NeoForge 注册事件）；✅ `ScreenEvent` 鼠标四类 + `KeyPressed` / `KeyReleased` Pre/Post（`ForgeScreenInputMixin` / `ForgeContainerInputMixin` / `ForgeScreenKeyMixin`）；✅ `InputEvent` Key / MouseButton；✅ `ClientPlayerNetworkEvent` 登录/登出；✅ `TickEvent.ClientTickEvent`；✅ `ConfigScreenHandler`。
-- 仅类形状、暂无触发桥：`RenderTooltipEvent.GatherComponents`、`CustomizeGuiOverlayEvent.Chat`。
-- 待补：`ScreenEvent.Opening / Init / Render`、`RegisterMenuScreensEvent`、`RegisterColorHandlersEvent`、`EntityRenderersEvent`、`RegisterClientReloadListenersEvent`、`RegisterParticleProvidersEvent`、`RenderLevelStageEvent`、`RenderGuiOverlayEvent` 等。
-- `FMLClientSetupEvent.enqueueWork` 的线程语义暂为同步执行；客户端注册表事件按真实模组缺口补齐。
+- ✅ `RegisterKeyMappingsEvent`、`ScreenEvent`（鼠标四类 + `KeyPressed/KeyReleased` + `Init.Post`）、`InputEvent` Key/MouseButton、`ClientPlayerNetworkEvent`、`TickEvent.ClientTickEvent`、`ConfigScreenHandler`。
+- ✅ **渲染期事件已真正派发**：`RenderTooltipEvent.GatherComponents`（`ItemStack.getTooltipLines` 注入，vanilla `Component` ↔ `Either<FormattedText, TooltipComponent>` 双向转换）、`CustomizeGuiOverlayEvent.Chat`（`ChatComponent.render` 偏移生效）。
+- 待补：`ScreenEvent.Opening / Render`、`RegisterMenuScreensEvent`、`RegisterColorHandlersEvent`、`EntityRenderersEvent`、`RegisterClientReloadListenersEvent`、`RegisterParticleProvidersEvent`、`RenderLevelStageEvent`、`RenderGuiOverlayEvent`、`RegisterClientCommandsEvent` 触发桥。
+- `FMLClientSetupEvent.enqueueWork` 仍为同步执行。
 
 ### F4 能力 / 网络 / 流体 / 物品（按真实模组缺口驱动）
 
@@ -201,7 +224,7 @@ mods/*.jar
 
 ### F5 真实 Forge 模组回归矩阵
 
-- 已建立 `matrix/forge/mods`，已验证 **Mouse Tweaks 2.26**、**GuiScaleKeys 1.0.0.1**、**TagTooltips 1.2.0**、**MacroKeybinds 1.3.1**、**DayCount 1.6.2** 五个独立样本（见 §1.3）；`CoordinatesDisplay 13.2.0` 因缺外置依赖 BoxLib 暂移出独立矩阵。
+- 已建立 `matrix/forge/mods`，已验证 **Mouse Tweaks 2.26**、**GuiScaleKeys 1.0.0.1**、**TagTooltips 1.2.0**、**MacroKeybinds 1.3.1**、**DayCount 1.6.2**、**CoordinatesDisplay 13.2.0 + BoxLib 14.4.2** 六个样本（见 §1.3）。
 - 继续从 Modrinth 1.21.1 Forge 分类抽样轻量模组（AppleSkin、Controlling、Jade、Patchouli、FerriteCore 等）加入 `matrix/forge/mods`。
 - 每轮走 `build.sh → 服务端 → 离屏客户端 → ./pdt issues --fail-on P0 → ./pdt audit`（本机无 Go 时用 `javap`/日志堆栈人工统计缺失类）。注：`tools/pdt-go/audit.go` 已把 `forge-shim/src` 加入 `extraRoots`，需在有 Go 工具链环境重建 `./pdt` 后生效。
 - 每个模组记录：能识别 / 能实例化 / 生命周期走完 / 进服无异常 / 可交互。
@@ -223,7 +246,7 @@ mods/*.jar
 ## 7. 下一步（按顺序）
 
 1. 在有 Go 工具链环境跑 `go build` 更新 `./pdt` 并执行 `./pdt audit`，确认 `audit.go` 新增的 `forge-shim/src` 扫描通过。
-2. 补齐 `RenderTooltipEvent.GatherComponents` 与 `CustomizeGuiOverlayEvent.Chat` 的触发桥（TagTooltips 已经类加载路径进入 GatherComponents 监听，但尚未实测触发；DayCount 的聊天栏日期显示同样依赖 Chat 事件）。
-3. F1 余项：`Event.HasResult`、`DeferredRegister.register(bus)` 监听语义、`net.minecraftforge.common.ForgeMod` 最小桩、`ObfuscationReflectionHelper`。
-4. F2 事件桥扩容：`ServerTickEvent` / `LevelTickEvent` / `PlayerTickEvent`、`BuildCreativeModeTabContentsEvent`、`RegisterCommandsEvent`、`PlayerEvent.*`、`Living*Event`、`BlockEvent.*`、`PlayerInteractEvent.*`、`TagsUpdatedEvent`。
-5. F3/F4 按真实模组缺口推进：`ScreenEvent` 其余子类、`RegisterMenuScreensEvent`、客户端渲染/颜色处理器；补 BoxLib 后回归 `CoordinatesDisplay`；下载第二批轻量 Forge 模组（AppleSkin、Controlling、Jade 等）驱动能力/网络/渲染层。
+2. 用「有玩家进服」的场景补测 `PlayerTickEvent`、`PlayerInteractEvent`、`BlockEvent.PlaceEvent`、`BuildCreativeModeTabContentsEvent` 的刷新路径（当前只有无头矩阵，覆盖不到）。
+3. F1 余项：`DeferredRegister.register(bus)` 的显式监听语义、`Event.HasResult` 之外的 `Event.getResult` 细节对齐、`net.minecraftforge.common.ForgeMod` 桩按真实模组需求扩展。
+4. F2 余项：`LivingDamageEvent`、`LootTableLoadEvent`、`AttachCapabilitiesEvent`、`BlockEvent.PlaceEvent`、`PlayerInteractEvent` 触发点。
+5. F3/F4 按真实模组缺口推进：`ScreenEvent.Render` / `RegisterMenuScreensEvent` / `RegisterColorHandlersEvent` / `EntityRenderersEvent` / `RenderGuiOverlayEvent`；能力（`Capability`/`IItemHandler`）、网络（`SimpleChannel`）、流体三块仍为空白，需第二批模组（AppleSkin、Controlling、Jade 等）驱动。

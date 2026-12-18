@@ -70,11 +70,11 @@ public final class ModLoaderImpl implements Loader {
         log("Puzzle " + version + " | " + descriptors.size() + " mod(s) | " + side
                 + " | game dir " + gameDir);
         for (ModDescriptor mod : dependencyOrdered()) {
-            log("loading " + mod.name() + " " + mod.version() + " (" + mod.id() + ", "
-                    + mod.platform().display() + ")");
-            for (String warning : mod.warnings()) {
-                log("  warning: " + warning);
+            if (deferredForgeClient(mod)) {
+                // Constructed during Minecraft.<init> instead, see initializeClient().
+                continue;
             }
+            logLoading(mod);
             List<String> kinds = new ArrayList<>();
             kinds.add("main");
             if (!"client".equals(side)) {
@@ -88,21 +88,31 @@ public final class ModLoaderImpl implements Loader {
                     dispatch(mod, entrypoint);
                 }
             }
-            if (!deferredForgeClient(mod)) {
-                registerSubscribers(mod);
-            }
+            registerSubscribers(mod);
+        }
+    }
+
+    private void logLoading(ModDescriptor mod) {
+        log("loading " + mod.name() + " " + mod.version() + " (" + mod.id() + ", "
+                + mod.platform().display() + ")");
+        for (String warning : mod.warnings()) {
+            log("  warning: " + warning);
         }
     }
 
     /**
-     * Client-only Forge mods ({@code clientSideOnly=true} in mods.toml) are constructed with the
-     * client entrypoints during {@code Minecraft.<init>}, because their constructor may already use
-     * {@code Minecraft.getInstance()}. Their subscribers are registered at the same point.
+     * Every Forge mod on the client is constructed during {@code Minecraft.<init>} (Puzzle's
+     * {@code ClientInit} hook), which is what real Forge does in
+     * {@code ClientModLoader.gatherAndInitializeMods}: a Forge mod constructor may already reach for
+     * {@code Minecraft.getInstance()} (coordinates/overlay/config mods do — CoordinatesDisplay NPEs
+     * otherwise, because vanilla's bootstrap-only registry phase has no Minecraft instance yet).
+     *
+     * <p>The dedicated server keeps the registry-bootstrap-time construction: nothing there runs
+     * before the game instance exists, so the early window is strictly better (registries are still
+     * open, and {@code RegisterEvent}/{@code FMLCommonSetupEvent} ordering is unchanged).</p>
      */
-    private static boolean deferredForgeClient(ModDescriptor mod) {
-        return mod.platform() == dev.puzzle.adapter.Platform.FORGE
-                && mod.entrypoints("main").isEmpty()
-                && !mod.entrypoints("client").isEmpty();
+    private boolean deferredForgeClient(ModDescriptor mod) {
+        return mod.platform() == dev.puzzle.adapter.Platform.FORGE && "client".equals(side);
     }
 
     /** Client entrypoints run after Minecraft exists, like Fabric's client init phase. */
@@ -113,13 +123,48 @@ public final class ModLoaderImpl implements Loader {
             return;
         }
         clientInitialized = true;
+        boolean lateForge = false;
         for (ModDescriptor mod : dependencyOrdered()) {
+            boolean deferred = deferredForgeClient(mod);
+            if (deferred) {
+                logLoading(mod);
+                // Forge's mod class is the "main" entrypoint even for client-only mods; a
+                // clientSideOnly mod keeps its constructor under "client" instead.
+                for (String entrypoint : mod.entrypoints("main")) {
+                    dispatch(mod, entrypoint);
+                }
+            }
             for (String entrypoint : mod.entrypoints("client")) {
                 dispatch(mod, entrypoint);
             }
-            if (deferredForgeClient(mod)) {
+            if (deferred) {
                 registerSubscribers(mod);
+                lateForge = true;
             }
+        }
+        if (lateForge) {
+            flushLateForgeRegistrations();
+        }
+    }
+
+    /**
+     * Forge mods built after the registry bootstrap still queue DeferredRegister entries and expect
+     * a RegisterEvent; drain both so a late-constructed mod is indistinguishable from an early one.
+     */
+    private void flushLateForgeRegistrations() {
+        try {
+            Class<?> driver = Class.forName("net.minecraftforge.impl.ForgeRegisterEventDriver",
+                    true, classLoader);
+            driver.getMethod("fireForLateBuses").invoke(null);
+        } catch (Throwable failure) {
+            log("late forge register event dispatch failed: " + failure);
+        }
+        try {
+            Class<?> deferred = Class.forName("net.neoforged.neoforge.registries.DeferredRegister",
+                    true, classLoader);
+            deferred.getMethod("flushAll").invoke(null);
+        } catch (Throwable failure) {
+            log("late forge deferred registration flush failed: " + failure);
         }
     }
 

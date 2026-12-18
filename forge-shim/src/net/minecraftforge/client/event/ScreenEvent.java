@@ -7,9 +7,14 @@
  */
 package net.minecraftforge.client.event;
 
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraftforge.eventbus.api.Cancelable;
 import net.minecraftforge.eventbus.api.Event;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Consumer;
 
 /**
  * Forge's client screen input events (1.21.1 shape).
@@ -29,6 +34,71 @@ public abstract class ScreenEvent extends Event {
 
     public Screen getScreen() {
         return screen;
+    }
+
+    /**
+     * Fired when a screen is being initialized. See the two subclasses for listening before and
+     * after the initialization.
+     *
+     * <p>Listeners added through this event may also be marked as renderable or narratable, if they
+     * inherit from {@link net.minecraft.client.gui.components.Renderable} and
+     * {@link net.minecraft.client.gui.narration.NarratableEntry} respectively.</p>
+     */
+    public static abstract class Init extends ScreenEvent {
+
+        private final Consumer<GuiEventListener> add;
+        private final Consumer<GuiEventListener> remove;
+        private final List<GuiEventListener> listenerList;
+
+        protected Init(Screen screen, List<GuiEventListener> listenerList,
+                       Consumer<GuiEventListener> add, Consumer<GuiEventListener> remove) {
+            super(screen);
+            this.listenerList = Collections.unmodifiableList(listenerList);
+            this.add = add;
+            this.remove = remove;
+        }
+
+        /** @return unmodifiable view of list of event listeners on the screen */
+        public List<GuiEventListener> getListenersList() {
+            return listenerList;
+        }
+
+        /** Adds the given {@link GuiEventListener} to the screen. */
+        public void addListener(GuiEventListener listener) {
+            add.accept(listener);
+        }
+
+        /** Removes the given {@link GuiEventListener} from the screen. */
+        public void removeListener(GuiEventListener listener) {
+            remove.accept(listener);
+        }
+
+        /**
+         * Fired before the screen's overridable initialization method is fired.
+         *
+         * <p>This event is {@linkplain Cancelable cancellable}. If the event is cancelled, the
+         * initialization method will not be called, and the widgets and children lists will not be
+         * cleared.</p>
+         */
+        @Cancelable
+        public static class Pre extends Init {
+            public Pre(Screen screen, List<GuiEventListener> list,
+                       Consumer<GuiEventListener> add, Consumer<GuiEventListener> remove) {
+                super(screen, list, add, remove);
+            }
+        }
+
+        /**
+         * Fired after the screen's overridable initialization method is called.
+         *
+         * <p>This event is not {@linkplain Cancelable cancellable}.</p>
+         */
+        public static class Post extends Init {
+            public Post(Screen screen, List<GuiEventListener> list,
+                        Consumer<GuiEventListener> add, Consumer<GuiEventListener> remove) {
+                super(screen, list, add, remove);
+            }
+        }
     }
 
     /** Common base of the mouse input events. */

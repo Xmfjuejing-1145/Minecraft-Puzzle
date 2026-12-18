@@ -62,6 +62,12 @@ public interface CommandRegistrationCallback {
             } catch (Throwable failure) {
                 System.out.println("[Puzzle] neo command event failed: " + failure);
             }
+            try {
+                // Forge fires RegisterCommandsEvent on the shared game bus, not the mod buses.
+                net.minecraftforge.impl.ForgeEvents.registerCommands(dispatcher, selection, context);
+            } catch (Throwable failure) {
+                System.out.println("[Puzzle] forge command event failed: " + failure);
+            }
         } catch (Throwable failure) {
             System.out.println("[Puzzle] fabric command registration failed: " + failure);
         }

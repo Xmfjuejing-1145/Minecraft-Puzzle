@@ -14,7 +14,10 @@
     "ForgeContainerInputMixin",
     "ForgeScreenKeyMixin",
     "ForgeKeyboardHandlerMixin",
-    "ForgeMouseHandlerMixin"
+    "ForgeMouseHandlerMixin",
+    "ForgeItemStackTooltipMixin",
+    "ForgeChatComponentMixin",
+    "ForgeScreenInitMixin"
   ],
   "injectors": {
     "defaultRequire": 1

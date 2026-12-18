@@ -39,8 +39,12 @@ public class Event {
         setCanceled(true);
     }
 
+    /**
+     * {@code true} only for events implementing {@link HasResult} (Forge 6.x semantics: the
+     * interface, not an annotation, decides whether an event carries a {@link Result}).
+     */
     public boolean hasResult() {
-        return result != null;
+        return this instanceof HasResult;
     }
 
     public Result getResult() {

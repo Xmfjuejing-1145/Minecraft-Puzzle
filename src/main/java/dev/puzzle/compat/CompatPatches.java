@@ -57,6 +57,10 @@ public final class CompatPatches {
                 (n, b) -> TickEventsCompat.patch(n, b, loader)));
         stages.add(new PatchTransformer("ItemStackCapabilityCompat",
                 ItemStackCapabilityCompat::appliesTo, ItemStackCapabilityCompat::patch));
+        stages.add(new PatchTransformer("BucketItemFluidCompat",
+                BucketItemFluidCompat::appliesTo, BucketItemFluidCompat::patch));
+        stages.add(new PatchTransformer("EntityTypeGetTagsCompat",
+                EntityTypeGetTagsCompat::appliesTo, EntityTypeGetTagsCompat::patch));
         stages.add(new PatchTransformer("RegistryBootstrapCompat", RegistryBootstrapCompat::appliesTo,
                 (n, b) -> RegistryBootstrapCompat.patch(n, b, loader)));
         stages.add(new PatchTransformer("ArgumentTypeInfosCompat", ArgumentTypeInfosCompat::appliesTo, ArgumentTypeInfosCompat::patch));
@@ -81,6 +85,12 @@ public final class CompatPatches {
                 (n, b) -> ServerPayloadCompat.patch(n, b, loader)));
         stages.add(new PatchTransformer("GameEventCompat", GameEventCompat::appliesTo,
                 (n, b) -> GameEventCompat.patch(n, b, loader)));
+        stages.add(new PatchTransformer("ForgePlayerEventCompat", ForgePlayerEventCompat::appliesTo,
+                (n, b) -> ForgePlayerEventCompat.patch(n, b, loader)));
+        stages.add(new PatchTransformer("ForgeTagsUpdatedCompat", ForgeTagsUpdatedCompat::appliesTo,
+                (n, b) -> ForgeTagsUpdatedCompat.patch(n, b, loader)));
+        stages.add(new PatchTransformer("ForgeCommandsCompat", ForgeCommandsCompat::appliesTo,
+                (n, b) -> ForgeCommandsCompat.patch(n, b, loader)));
         stages.add(new PatchTransformer("C2meCompat", C2meCompat::appliesTo, C2meCompat::patch));
         stages.add(new PatchTransformer("JadeKeyCompat", JadeKeyCompat::appliesTo, JadeKeyCompat::patch));
         stages.add(new PatchTransformer("JadeThemeCompat", JadeThemeCompat::appliesTo, JadeThemeCompat::patch));

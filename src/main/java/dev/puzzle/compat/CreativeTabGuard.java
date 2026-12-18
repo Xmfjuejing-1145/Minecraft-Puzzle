@@ -266,6 +266,7 @@ public final class CreativeTabGuard {
             }
             fire.setAccessible(true);
             fire.invoke(null, tab, featureFlags, contents);
+            fireForgeContents(tab, flags, contents);
             if (contents.size() != before) {
                 java.lang.reflect.Field field = tab.getClass().getDeclaredField("displayItems");
                 field.setAccessible(true);
@@ -274,6 +275,37 @@ public final class CreativeTabGuard {
         } catch (Throwable failure) {
             Throwable cause = failure.getCause() != null ? failure.getCause() : failure;
             System.out.println("[Puzzle] creative tab contents event failed: " + cause);
+        }
+    }
+
+    /**
+     * Delivers the Forge {@code BuildCreativeModeTabContentsEvent} from the same patch point as the
+     * NeoForge driver. Resolved reflectively so this core guard never imports Forge classes.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void fireForgeContents(Object tab, Object parameters, java.util.List contents) {
+        ClassLoader loader = gameLoader;
+        if (loader == null) {
+            return;
+        }
+        try {
+            Class<?> forgeDriver = Class.forName(
+                    "net.minecraftforge.impl.ForgeCreativeTabDriver", true, loader);
+            java.lang.reflect.Method forgeFire = null;
+            for (java.lang.reflect.Method candidate : forgeDriver.getDeclaredMethods()) {
+                if (candidate.getName().equals("fire") && candidate.getParameterCount() == 3) {
+                    forgeFire = candidate;
+                    break;
+                }
+            }
+            if (forgeFire == null) {
+                return;
+            }
+            forgeFire.setAccessible(true);
+            forgeFire.invoke(null, tab, parameters, contents);
+        } catch (Throwable failure) {
+            Throwable cause = failure.getCause() != null ? failure.getCause() : failure;
+            System.out.println("[Puzzle] forge creative tab contents event failed: " + cause);
         }
     }
 

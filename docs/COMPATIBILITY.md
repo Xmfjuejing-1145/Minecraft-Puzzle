@@ -195,3 +195,13 @@ Forge 50+（1.20.6 起）运行时使用 Mojmap，1.21.1 Forge 模组与 Puzzle 
 - 服务端：`tagtooltips` / `mousetweaks` 识别 `clientSideOnly` 并跳过，其余三个正常加载，`Done (1.121s)!`，0 ERROR。
 - 本轮补齐：EventBus 优先级 / `receiveCanceled` / `unregister` / `BusBuilder`；`ForgeConfigSpec` + `ModConfigEvent` + `ModLoadingContext.registerConfig`；`InputEvent` / `ClientPlayerNetworkEvent` / `KeyModifier` / `IKeyConflictContext` + `ForgeKeyboardHandlerMixin` / `ForgeMouseHandlerMixin`；`ScreenEvent.KeyPressed/KeyReleased` + `ForgeScreenKeyMixin`；`TickEvent.ClientTickEvent`（`ClientTickBridge`）；`RegisterKeyMappingsEvent`；`DistExecutor` / `InterModComms` / `FMLEnvironment` / `FMLPaths` / `FMLConfig` / `FMLLoader`；`ModList` 对象查询与 `ForgeAdapter` 多 `[[mods]]`；`KeyMappingCompat` 补 Forge 构造描述符解决 DayCount 的 `NoSuchMethodError`。
 - 已知缺口：`CoordinatesDisplay-forge-13.2.0.jar` 依赖外置库 BoxLib（`dev.boxadactle.boxlib.gui.config.BOptionScreen`），暂移出独立矩阵；`RenderTooltipEvent.GatherComponents`、`CustomizeGuiOverlayEvent.Chat`、`BuildCreativeModeTabContentsEvent` 仅类形状、尚无触发桥；`Server/Level/PlayerTickEvent` 与其余通用事件待接桥。
+
+### Forge 兼容第三批（事件桥 + 渲染期事件 + 六模组矩阵，2026-12-18）
+
+- 服务端事件已接：`ServerTickEvent` / `LevelTickEvent` / `PlayerTickEvent`、`PlayerLoggedIn/Out`、`LivingHurt` / `LivingDeath`、`BlockEvent.BreakEvent`（取消即拒绝破坏）、`RegisterCommandsEvent`、`TagsUpdatedEvent`。
+- 客户端渲染期事件已接：`RenderTooltipEvent.GatherComponents`、`CustomizeGuiOverlayEvent.Chat`、`ScreenEvent.Init.Post`；配合既有 `RegisterKeyMappingsEvent` 与 `InputEvent` 形成完整客户端事件面。
+- 创造模式标签页：`BuildCreativeModeTabContentsEvent` 真正触发。
+- 关键时序修复：客户端侧所有 Forge 模组改为在 `Minecraft.<init>` 构造（对齐真实 Forge），`CoordinatesDisplay` / `BoxLib` 因此可正常初始化；服务端时序不变。
+- vanilla 侧补方法：`BucketItem.getFluid()`、`EntityType.getTags()`（Forge 用 AT 加的方法，Puzzle 用运行时补丁提供）。
+- 矩阵：MouseTweaks / GuiScaleKeys / TagTooltips / MacroKeybinds / DayCount / CoordinatesDisplay(+BoxLib) 六模组，服务端 `Done (1.328s)!`、客户端 `title screen reached at tick 37`、0 ERROR。
+- 已知限制：`PlayerTickEvent` 与创造标签页刷新需玩家进服才能覆盖；`RegisterClientCommandsEvent` 仅形状；`CoordinatesDisplay` 未声明 `clientSideOnly`，专用服务端构造期仍会失败（Puzzle 记录并继续，不致命）。

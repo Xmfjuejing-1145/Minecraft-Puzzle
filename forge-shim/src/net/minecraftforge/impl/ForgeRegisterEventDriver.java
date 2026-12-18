@@ -24,6 +24,10 @@ import java.util.Map;
  */
 public final class ForgeRegisterEventDriver {
 
+    /** Buses that already received a full RegisterEvent pass. */
+    private static final java.util.Set<IEventBus> DELIVERED =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+
     private ForgeRegisterEventDriver() {
     }
 
@@ -47,6 +51,31 @@ public final class ForgeRegisterEventDriver {
             return;
         }
         System.out.println("[Puzzle] forge register event driver: start");
+        deliver(new ArrayList<>(ForgeLoaderSupport.allEventBuses()), "");
+    }
+
+    /**
+     * Delivers RegisterEvent to Forge mod buses created after the main pass — the client constructs
+     * every Forge mod during {@code Minecraft.<init>} (see {@code ModLoaderImpl.initializeClient}),
+     * long after the registry bootstrap.
+     */
+    public static void fireForLateBuses() {
+        List<IEventBus> pending = new ArrayList<>();
+        for (IEventBus bus : ForgeLoaderSupport.allEventBuses()) {
+            if (!DELIVERED.contains(bus)) {
+                pending.add(bus);
+            }
+        }
+        if (pending.isEmpty()) {
+            return;
+        }
+        System.out.println("[Puzzle] forge register event driver: late pass for " + pending.size()
+                + " mod bus(es)");
+        deliver(pending, " (late)");
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void deliver(List<IEventBus> buses, String label) {
         List<Map.Entry<ResourceKey<Registry<?>>, ? extends Registry<?>>> ordered =
                 new ArrayList<>(((Registry<Registry<?>>) BuiltInRegistries.REGISTRY).entrySet());
         ordered.sort(Comparator.comparingInt(entry -> rank(entry.getKey())));
@@ -55,7 +84,7 @@ public final class ForgeRegisterEventDriver {
         for (Map.Entry<ResourceKey<Registry<?>>, ? extends Registry<?>> entry : ordered) {
             registries++;
             RegisterEvent event = new RegisterEvent(entry.getKey(), entry.getValue());
-            for (IEventBus bus : ForgeLoaderSupport.allEventBuses()) {
+            for (IEventBus bus : buses) {
                 try {
                     bus.post(event);
                     delivered++;
@@ -65,7 +94,10 @@ public final class ForgeRegisterEventDriver {
                 }
             }
         }
-        System.out.println("[Puzzle] fired forge register events for " + registries
+        for (IEventBus bus : buses) {
+            DELIVERED.add(bus);
+        }
+        System.out.println("[Puzzle] fired forge register events" + label + " for " + registries
                 + " registr" + (registries == 1 ? "y" : "ies") + " (" + delivered + " deliveries)");
     }
 }

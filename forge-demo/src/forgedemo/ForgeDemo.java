@@ -7,9 +7,16 @@
  */
 package forgedemo;
 
+import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.world.item.Item;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.TagsUpdatedEvent;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.level.BlockEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.IEventBus;
@@ -61,7 +68,80 @@ public final class ForgeDemo {
         DistExecutor.runWhenOn(Dist.CLIENT, () -> () ->
                 System.out.println("[ForgeDemo] DistExecutor client branch executed"));
 
+        registerServerBridgeProbes();
+
         System.out.println("[ForgeDemo] constructed");
+    }
+
+    /**
+     * F2 acceptance probes: one line per bridged server-side event. Every probe logs only its first
+     * occurrence so a long test run does not flood the log.
+     */
+    private static void registerServerBridgeProbes() {
+        AtomicBoolean serverTick = new AtomicBoolean();
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                TickEvent.ServerTickEvent.Post.class, event -> {
+                    if (serverTick.compareAndSet(false, true)) {
+                        System.out.println("[ForgeDemo] server tick");
+                    }
+                });
+
+        AtomicBoolean levelTick = new AtomicBoolean();
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                TickEvent.LevelTickEvent.Post.class, event -> {
+                    if (levelTick.compareAndSet(false, true)) {
+                        System.out.println("[ForgeDemo] level tick");
+                    }
+                });
+
+        AtomicBoolean playerTick = new AtomicBoolean();
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                TickEvent.PlayerTickEvent.Post.class, event -> {
+                    if (playerTick.compareAndSet(false, true)) {
+                        System.out.println("[ForgeDemo] player tick");
+                    }
+                });
+
+        AtomicBoolean tagsUpdated = new AtomicBoolean();
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                TagsUpdatedEvent.class, event -> {
+                    if (tagsUpdated.compareAndSet(false, true)) {
+                        System.out.println("[ForgeDemo] tags updated");
+                    }
+                });
+
+        AtomicBoolean commands = new AtomicBoolean();
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                RegisterCommandsEvent.class, event -> {
+                    if (commands.compareAndSet(false, true)) {
+                        System.out.println("[ForgeDemo] commands registering");
+                    }
+                });
+
+        // Player join/leave: only fire once a player actually connects.
+        AtomicBoolean loggedIn = new AtomicBoolean();
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                PlayerEvent.PlayerLoggedInEvent.class, event -> {
+                    if (loggedIn.compareAndSet(false, true)) {
+                        System.out.println("[ForgeDemo] player logged in");
+                    }
+                });
+
+        // Sanity probes for the injected entity/block hooks: capped so combat cannot flood the log.
+        java.util.concurrent.atomic.AtomicInteger hurtLogs = new java.util.concurrent.atomic.AtomicInteger();
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                LivingHurtEvent.class, event -> {
+                    if (hurtLogs.getAndIncrement() < 3) {
+                        System.out.println("[ForgeDemo] living hurt, amount=" + event.getAmount());
+                    }
+                });
+        java.util.concurrent.atomic.AtomicInteger breakLogs = new java.util.concurrent.atomic.AtomicInteger();
+        MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false,
+                BlockEvent.BreakEvent.class, event -> {
+                    if (breakLogs.getAndIncrement() < 3) {
+                        System.out.println("[ForgeDemo] block break at " + event.getPos());
+                    }
+                });
     }
 
     private void commonSetup(FMLCommonSetupEvent event) {

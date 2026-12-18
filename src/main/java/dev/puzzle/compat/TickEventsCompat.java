@@ -24,6 +24,8 @@ import org.objectweb.asm.tree.VarInsnNode;
 public final class TickEventsCompat {
 
     private static final String BRIDGE = "net/neoforged/neoforge/event/tick/TickEventBridge";
+    /** Forge's own tick events are fired from the same three vanilla call sites. */
+    private static final String FORGE = "net/minecraftforge/impl/ForgeEvents";
 
     private TickEventsCompat() {
     }
@@ -95,6 +97,29 @@ public final class TickEventsCompat {
 
         ClassNode node = new ClassNode();
         new ClassReader(bytes).accept(node, 0);
+        // Forge side of the same hook (empty for classes Forge has no tick event for).
+        String forgeHead = null;
+        String forgePost = null;
+        String forgeDesc = null;
+        switch (dotted) {
+            case "net.minecraft.server.MinecraftServer" -> {
+                forgeHead = "preServerTick";
+                forgePost = "postServerTick";
+                forgeDesc = "(Ljava/lang/Object;)V";
+            }
+            case "net.minecraft.server.level.ServerLevel" -> {
+                forgeHead = "preLevelTick";
+                forgePost = "postLevelTick";
+                forgeDesc = "(Lnet/minecraft/world/level/Level;)V";
+            }
+            case "net.minecraft.world.entity.player.Player" -> {
+                forgeHead = "prePlayerTick";
+                forgePost = "postPlayerTick";
+                forgeDesc = "(Lnet/minecraft/world/entity/player/Player;)V";
+            }
+            default -> {
+            }
+        }
         boolean changed = false;
         for (MethodNode method : node.methods) {
             if (headMethod.equals(method.name) && headDesc.equals(method.desc)) {
@@ -106,6 +131,13 @@ public final class TickEventsCompat {
                     head.add(new MethodInsnNode(Opcodes.INVOKESTATIC, bridgeOwner, headBridge, headBridgeDesc, false));
                 }
                 method.instructions.insert(head);
+                if (forgeHead != null) {
+                    InsnList forgeHeadInsns = new InsnList();
+                    forgeHeadInsns.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                    forgeHeadInsns.add(new MethodInsnNode(Opcodes.INVOKESTATIC, FORGE, forgeHead,
+                            forgeDesc, false));
+                    method.instructions.insert(forgeHeadInsns);
+                }
 
                 InsnList post = new InsnList();
                 if (postBridgeDesc.startsWith("()")) {
@@ -113,6 +145,10 @@ public final class TickEventsCompat {
                 } else {
                     post.add(new VarInsnNode(Opcodes.ALOAD, 0));
                     post.add(new MethodInsnNode(Opcodes.INVOKESTATIC, bridgeOwner, postBridge, postBridgeDesc, false));
+                }
+                if (forgePost != null) {
+                    post.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                    post.add(new MethodInsnNode(Opcodes.INVOKESTATIC, FORGE, forgePost, forgeDesc, false));
                 }
                 int returns = 0;
                 for (AbstractInsnNode insn : method.instructions.toArray()) {

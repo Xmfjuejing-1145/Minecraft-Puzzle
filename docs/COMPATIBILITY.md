@@ -186,3 +186,12 @@ Forge 50+（1.20.6 起）运行时使用 Mojmap，1.21.1 Forge 模组与 Puzzle 
 - 屏幕输入注入：`ForgeScreenInputMixin`（`AbstractContainerScreen`）+ `ForgeContainerInputMixin`（接口 mixin `ContainerEventHandler`）
   → `ForgeScreenEvents`，`ThreadLocal` 防止 `super` 嵌套重复派发，Pre 取消后不触发 Post；调试开关 `-Dpuzzle.debug.forge.screen=true`；
 - `MinecraftForge.registerConfigScreen(Function)` / `registerConfigScreen(BiFunction)`（记录到 `CONFIG_SCREENS`，暂不实际渲染配置屏）。
+
+### Forge 兼容第二批验证（五模组矩阵，2026-12-18）
+
+在 Mouse Tweaks 基础上新增四个真实 Forge 1.21.1 模组样本（`matrix/forge/mods`，不入库）：`guiscalekeys-forge-1.21.1-1.0.0.1.jar`、`tagtooltips-forge-1.21.1-1.2.0.jar`、`1.21.1-macrokeybinds-1.3.1.jar`、`DayCount-1.6.2-Forge-mc1.21.jar`。
+
+- 离屏客户端五模组同时加载：全部识别并构造；DayCount 配置 `accepted Forge config daycount-client.toml` → `loaded ... for daycount (CLIENT, corrections=12)` → `Loading daycount client config`；按键注册输出 `key.daycount.day_count`、`key.guiscalekeys.decrease_scale` / `increase_scale`、`key.com.thomas7520.macrokeybinds.openoptions.desc`、`key.tagtooltips.show_tag_tooltip`；`ForgeScreenKeyMixin` / `ForgeKeyboardHandlerMixin` / `ForgeMouseHandlerMixin` 注入成功；`title screen reached at tick 35`，0 ERROR / 0 Exception。
+- 服务端：`tagtooltips` / `mousetweaks` 识别 `clientSideOnly` 并跳过，其余三个正常加载，`Done (1.121s)!`，0 ERROR。
+- 本轮补齐：EventBus 优先级 / `receiveCanceled` / `unregister` / `BusBuilder`；`ForgeConfigSpec` + `ModConfigEvent` + `ModLoadingContext.registerConfig`；`InputEvent` / `ClientPlayerNetworkEvent` / `KeyModifier` / `IKeyConflictContext` + `ForgeKeyboardHandlerMixin` / `ForgeMouseHandlerMixin`；`ScreenEvent.KeyPressed/KeyReleased` + `ForgeScreenKeyMixin`；`TickEvent.ClientTickEvent`（`ClientTickBridge`）；`RegisterKeyMappingsEvent`；`DistExecutor` / `InterModComms` / `FMLEnvironment` / `FMLPaths` / `FMLConfig` / `FMLLoader`；`ModList` 对象查询与 `ForgeAdapter` 多 `[[mods]]`；`KeyMappingCompat` 补 Forge 构造描述符解决 DayCount 的 `NoSuchMethodError`。
+- 已知缺口：`CoordinatesDisplay-forge-13.2.0.jar` 依赖外置库 BoxLib（`dev.boxadactle.boxlib.gui.config.BOptionScreen`），暂移出独立矩阵；`RenderTooltipEvent.GatherComponents`、`CustomizeGuiOverlayEvent.Chat`、`BuildCreativeModeTabContentsEvent` 仅类形状、尚无触发桥；`Server/Level/PlayerTickEvent` 与其余通用事件待接桥。

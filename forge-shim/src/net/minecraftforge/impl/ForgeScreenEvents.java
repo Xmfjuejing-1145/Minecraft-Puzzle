@@ -177,4 +177,83 @@ public final class ForgeScreenEvents {
             report("MouseScrolled.Post", failure);
         }
     }
+
+    public static boolean keyPressedPre(Object self, int keyCode, int scanCode, int modifiers) {
+        if (!(self instanceof Screen screen) || ACTIVE.get() != null) {
+            return false;
+        }
+        ACTIVE.set(self);
+        try {
+            boolean canceled = MinecraftForge.EVENT_BUS.post(
+                    new ScreenEvent.KeyPressed.Pre(screen, keyCode, scanCode, modifiers));
+            if (canceled) {
+                ACTIVE.remove();
+            } else if (debug()) {
+                System.out.println("[Puzzle] forge screen keyPressed pre "
+                        + screen.getClass().getSimpleName() + " key=" + keyCode);
+            }
+            return canceled;
+        } catch (Throwable failure) {
+            ACTIVE.remove();
+            report("KeyPressed.Pre", failure);
+            return false;
+        }
+    }
+
+    /** @return {@code true} when the (cancelable) Post event asks for the key press to count as handled. */
+    public static boolean keyPressedPost(Object self, int keyCode, int scanCode, int modifiers,
+                                         boolean handled) {
+        if (!(self instanceof Screen screen) || ACTIVE.get() != self) {
+            return false;
+        }
+        ACTIVE.remove();
+        if (handled) {
+            return false;
+        }
+        try {
+            return MinecraftForge.EVENT_BUS.post(
+                    new ScreenEvent.KeyPressed.Post(screen, keyCode, scanCode, modifiers));
+        } catch (Throwable failure) {
+            report("KeyPressed.Post", failure);
+            return false;
+        }
+    }
+
+    public static boolean keyReleasedPre(Object self, int keyCode, int scanCode, int modifiers) {
+        if (!(self instanceof Screen screen) || ACTIVE.get() != null) {
+            return false;
+        }
+        ACTIVE.set(self);
+        try {
+            boolean canceled = MinecraftForge.EVENT_BUS.post(
+                    new ScreenEvent.KeyReleased.Pre(screen, keyCode, scanCode, modifiers));
+            if (canceled) {
+                ACTIVE.remove();
+            }
+            return canceled;
+        } catch (Throwable failure) {
+            ACTIVE.remove();
+            report("KeyReleased.Pre", failure);
+            return false;
+        }
+    }
+
+    /** @return {@code true} when the (cancelable) Post event asks for the key release to count as handled. */
+    public static boolean keyReleasedPost(Object self, int keyCode, int scanCode, int modifiers,
+                                          boolean handled) {
+        if (!(self instanceof Screen screen) || ACTIVE.get() != self) {
+            return false;
+        }
+        ACTIVE.remove();
+        if (handled) {
+            return false;
+        }
+        try {
+            return MinecraftForge.EVENT_BUS.post(
+                    new ScreenEvent.KeyReleased.Post(screen, keyCode, scanCode, modifiers));
+        } catch (Throwable failure) {
+            report("KeyReleased.Post", failure);
+            return false;
+        }
+    }
 }

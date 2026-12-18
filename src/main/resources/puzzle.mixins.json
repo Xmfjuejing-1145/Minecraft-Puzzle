@@ -11,7 +11,10 @@
   ],
   "client": [
     "ForgeScreenInputMixin",
-    "ForgeContainerInputMixin"
+    "ForgeContainerInputMixin",
+    "ForgeScreenKeyMixin",
+    "ForgeKeyboardHandlerMixin",
+    "ForgeMouseHandlerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

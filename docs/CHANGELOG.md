@@ -23,6 +23,20 @@
 - 验证：Mouse Tweaks 2.26 服务端 `clientSideOnly -> skipped` + `Done (1.152s)!`；客户端离屏加载 mixin、生成 `run-test/config/MouseTweaks.cfg`、`fired late forge lifecycle events for mousetweaks`、`title screen reached at tick 35`，0 ERROR。
 - 新增 `docs/FORGE_COMPAT.md`（兼容方案：现状、架构、API 分层 P0–P4、里程碑 F0–F5、风险与下一步）；`tools/pdt-go/audit.go` 的 `extraRoots` 加入 `forge-shim/src`。
 
+### Forge 兼容第二批：EventBus 语义、配置层、客户端输入与五模组矩阵
+
+- **EventBus**：监听器带 `priority` / `receiveCanceled` / owner，按 `HIGHEST → ... → MONITOR` 派发；事件取消后仅 `receiveCanceled=true` 的监听器继续；`@SubscribeEvent` 属性生效；`unregister(Object)` 按 owner 移除；新增 `BusBuilder` / `IEventExceptionHandler`。
+- **FML API**：新增 `DistExecutor`（SafeSupplier/SafeRunnable/SafeCallable/SafeReferent）、`InterModComms`、`IExtensionPoint.DisplayTest`、`LogicalSide`、`FMLEnvironment`、`FMLPaths`、`FMLConfig`、`FMLLoader`、`IConfigSpec`、`ModConfigEvent`、`ForgeConfigSpec`（NightConfig 3.8.1）与 `ModLoadingContext.registerConfig / registerExtensionPoint`；`ForgeLifecycleDriver` 加载 `config/<modid>-<type>.toml` 并投递 `ModConfigEvent`。
+- **ForgeConfigSpec**：`Builder.define / defineInRange / defineList / comment / translation / push / pop / build / configure` 与 Boolean/Int/Double/ConfigValue 齐全；`ModLoadingContext.registerExtensionPoint` 支持 `ConfigScreenHandler.ConfigScreenFactory`。
+- **客户端输入与网络**：新增 `InputEvent`（`Key`、`MouseButton.Pre/Post`）、`ClientPlayerNetworkEvent`（`LoggingIn/LoggingOut/Clone`）、`KeyModifier`、`IKeyConflictContext`、`KeyConflictContext`、`ForgeInputEvents`；新增 mixin `ForgeKeyboardHandlerMixin`（`KeyboardHandler`）、`ForgeMouseHandlerMixin`（`MouseHandler`），`ClientPacketListenerMixin` 投递登录/登出；`ClientTickBridge` 驱动 `TickEvent.ClientTickEvent.Pre/Post`。
+- **ScreenEvent 键盘**：`ScreenEvent.KeyPressed / KeyReleased` Pre/Post；Post 取消按键算 handled；新增 `ForgeScreenKeyMixin`（`Screen`），`ForgeContainerInputMixin` 增加 `keyReleased` 注入。
+- **客户端事件/API**：新增 `RegisterKeyMappingsEvent`（`ForgeLifecycleDriver.postClientSetup()` 开头发出，委托 NeoForge 注册事件）、`TickEvent`（1.21.1 完整形状）、`ConfigScreenHandler`、`RenderTooltipEvent.GatherComponents`、`CustomizeGuiOverlayEvent.Chat`、`BuildCreativeModeTabContentsEvent`、`MutableHashedLinkedMap`；后三类目前仅类形状、暂无触发桥。
+- **ModList / ModContainer / ForgeAdapter**：`ModList` 增加 `getModObjectById` / `getModContainerByObject` / `forEachModContainer` / `forEachModInOrder` / `applyForEachModContainer`；`ModContainer` 增加 `getMod / setMod / getNamespace` 与元数据；`ForgeAdapter` 支持一个 jar 多个 `[[mods]]` 条目并过滤内置依赖（`forge` / `minecraft` / `java`）。
+- **KeyMappingCompat**：同时补 NeoForge 与 Forge（`net/minecraftforge/client/settings/IKeyConflictContext` + `KeyModifier`）两套 KeyMapping 构造描述符，修复 DayCount 的 `NoSuchMethodError`。
+- **forge-demo F1 验收**：新增 `PriorityDemoEvent` / `CancelableDemoEvent` / `UnregisterDemoEvent`，服务端日志验证优先级顺序、`receiveCanceled`、注销与 `DistExecutor`。
+- **真实模组矩阵**：`MouseTweaks-forge-mc1.21-2.26`、`guiscalekeys-forge-1.21.1-1.0.0.1`、`tagtooltips-forge-1.21.1-1.2.0`、`1.21.1-macrokeybinds-1.3.1`、`DayCount-1.6.2-Forge-mc1.21` 五个模组离屏客户端全部加载并注册五个按键、读取 DayCount 配置到 `Loading daycount client config`、`title screen reached at tick 35`，0 ERROR；服务端 `tagtooltips` / `mousetweaks` 按 `clientSideOnly` 跳过，`Done (1.121s)!`。`CoordinatesDisplay-forge-13.2.0` 依赖外置 BoxLib，暂移出独立矩阵。
+- **文档**：`docs/FORGE_COMPAT.md` 更新 F1–F3 状态、API 分层与下一步；`docs/COMPATIBILITY.md`、`docs/HANDOVER.md` §17 同步。
+
 ## 0.1.0 — 首个可交付版本
 
 ### 加载与运行时

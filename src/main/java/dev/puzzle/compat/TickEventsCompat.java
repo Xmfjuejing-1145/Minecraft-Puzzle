@@ -45,6 +45,7 @@ public final class TickEventsCompat {
         String headBridgeDesc;
         String postBridge;
         String postBridgeDesc;
+        String bridgeOwner = BRIDGE;
         switch (dotted) {
             case "net.minecraft.server.MinecraftServer" -> {
                 headMethod = "tickServer";
@@ -85,6 +86,7 @@ public final class TickEventsCompat {
                 headBridgeDesc = "()V";
                 postBridge = "postClientTick";
                 postBridgeDesc = "()V";
+                bridgeOwner = "net/fabricmc/fabric/impl/lifecycle/ClientTickBridge";
             }
             default -> {
                 return bytes;
@@ -98,19 +100,19 @@ public final class TickEventsCompat {
             if (headMethod.equals(method.name) && headDesc.equals(method.desc)) {
                 InsnList head = new InsnList();
                 if (headBridgeDesc.startsWith("()")) {
-                    head.add(new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, headBridge, headBridgeDesc, false));
+                    head.add(new MethodInsnNode(Opcodes.INVOKESTATIC, bridgeOwner, headBridge, headBridgeDesc, false));
                 } else {
                     head.add(new VarInsnNode(Opcodes.ALOAD, 0));
-                    head.add(new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, headBridge, headBridgeDesc, false));
+                    head.add(new MethodInsnNode(Opcodes.INVOKESTATIC, bridgeOwner, headBridge, headBridgeDesc, false));
                 }
                 method.instructions.insert(head);
 
                 InsnList post = new InsnList();
                 if (postBridgeDesc.startsWith("()")) {
-                    post.add(new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, postBridge, postBridgeDesc, false));
+                    post.add(new MethodInsnNode(Opcodes.INVOKESTATIC, bridgeOwner, postBridge, postBridgeDesc, false));
                 } else {
                     post.add(new VarInsnNode(Opcodes.ALOAD, 0));
-                    post.add(new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, postBridge, postBridgeDesc, false));
+                    post.add(new MethodInsnNode(Opcodes.INVOKESTATIC, bridgeOwner, postBridge, postBridgeDesc, false));
                 }
                 int returns = 0;
                 for (AbstractInsnNode insn : method.instructions.toArray()) {

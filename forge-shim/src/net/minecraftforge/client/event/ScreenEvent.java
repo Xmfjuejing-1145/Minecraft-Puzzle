@@ -195,4 +195,73 @@ public abstract class ScreenEvent extends Event {
             }
         }
     }
+
+    /** Common base of the keyboard input events. */
+    public abstract static class KeyInput extends ScreenEvent {
+
+        private final int keyCode;
+        private final int scanCode;
+        private final int modifiers;
+
+        protected KeyInput(Screen screen, int keyCode, int scanCode, int modifiers) {
+            super(screen);
+            this.keyCode = keyCode;
+            this.scanCode = scanCode;
+            this.modifiers = modifiers;
+        }
+
+        public int getKeyCode() {
+            return keyCode;
+        }
+
+        public int getScanCode() {
+            return scanCode;
+        }
+
+        public int getModifiers() {
+            return modifiers;
+        }
+    }
+
+    public abstract static class KeyPressed extends KeyInput {
+
+        protected KeyPressed(Screen screen, int keyCode, int scanCode, int modifiers) {
+            super(screen, keyCode, scanCode, modifiers);
+        }
+
+        @Cancelable
+        public static class Pre extends KeyPressed {
+            public Pre(Screen screen, int keyCode, int scanCode, int modifiers) {
+                super(screen, keyCode, scanCode, modifiers);
+            }
+        }
+
+        @Cancelable
+        public static class Post extends KeyPressed {
+            public Post(Screen screen, int keyCode, int scanCode, int modifiers) {
+                super(screen, keyCode, scanCode, modifiers);
+            }
+        }
+    }
+
+    public abstract static class KeyReleased extends KeyInput {
+
+        protected KeyReleased(Screen screen, int keyCode, int scanCode, int modifiers) {
+            super(screen, keyCode, scanCode, modifiers);
+        }
+
+        @Cancelable
+        public static class Pre extends KeyReleased {
+            public Pre(Screen screen, int keyCode, int scanCode, int modifiers) {
+                super(screen, keyCode, scanCode, modifiers);
+            }
+        }
+
+        @Cancelable
+        public static class Post extends KeyReleased {
+            public Post(Screen screen, int keyCode, int scanCode, int modifiers) {
+                super(screen, keyCode, scanCode, modifiers);
+            }
+        }
+    }
 }

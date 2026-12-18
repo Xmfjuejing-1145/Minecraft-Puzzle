@@ -111,6 +111,7 @@ public final class ForgeLoaderSupport {
         } finally {
             FMLJavaModLoadingContext.pop();
         }
+        container.setMod(instance);
         // Client-only Forge mods are constructed during Minecraft.<init>, after the bootStrap-time
         // lifecycle driver already ran: deliver the pre-client lifecycle events to this late container.
         net.minecraftforge.fml.event.lifecycle.ForgeLifecycleDriver.fireLate(container);

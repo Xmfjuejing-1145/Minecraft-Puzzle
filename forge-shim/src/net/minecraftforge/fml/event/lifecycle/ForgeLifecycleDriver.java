@@ -28,6 +28,7 @@ public final class ForgeLifecycleDriver {
         }
         fired = true;
         boolean client = "client".equals(System.getProperty("puzzle.side"));
+        loadConfigs(null);
         postEach(container -> new FMLCommonSetupEvent(container));
         postEach(container -> new InterModEnqueueEvent(container));
         postEach(container -> new InterModProcessEvent(container));
@@ -49,10 +50,27 @@ public final class ForgeLifecycleDriver {
         if (!fired || clientSetupDone || container == null || container.getEventBus() == null) {
             return;
         }
+        loadConfigs(container);
         postOne(container, FMLCommonSetupEvent::new);
         postOne(container, InterModEnqueueEvent::new);
         postOne(container, InterModProcessEvent::new);
         System.out.println("[Puzzle] fired late forge lifecycle events for " + container.getModId());
+    }
+
+    /**
+     * Loads registered {@code ForgeConfigSpec}s right before the common setup window so mods see
+     * their config values (and receive {@code ModConfigEvent.Loading}) before FMLCommonSetupEvent.
+     */
+    private static void loadConfigs(ModContainer only) {
+        try {
+            if (only == null) {
+                net.minecraftforge.impl.ForgeConfigRegistry.loadAll();
+            } else {
+                net.minecraftforge.impl.ForgeConfigRegistry.loadFor(only);
+            }
+        } catch (Throwable failure) {
+            System.err.println("[Puzzle] forge config loading failed: " + failure);
+        }
     }
 
     private static void postOne(ModContainer container,
@@ -72,8 +90,41 @@ public final class ForgeLifecycleDriver {
             return;
         }
         clientSetupDone = true;
+        try {
+            net.minecraft.client.Minecraft minecraft = net.minecraft.client.Minecraft.getInstance();
+            net.minecraft.client.Options options = minecraft == null ? null : minecraft.options;
+            // Forge fires RegisterKeyMappingsEvent while the client options are assembled; in Puzzle
+            // that window is the client setup hook, before FMLClientSetupEvent.
+            int keyEvents = postEventEach(container -> new net.minecraftforge.client.event.RegisterKeyMappingsEvent(options));
+            if (Boolean.getBoolean("puzzle.debug.events") || Boolean.getBoolean("puzzle.debug.forge")) {
+                System.out.println("[Puzzle] forge RegisterKeyMappingsEvent posted to " + keyEvents + " mod bus(es)");
+            }
+        } catch (Throwable failure) {
+            System.err.println("[Puzzle] forge RegisterKeyMappingsEvent failed: " + failure);
+        }
         postEach(container -> new FMLClientSetupEvent(container));
         postEach(container -> new FMLLoadCompleteEvent(container));
+    }
+
+    /** Posts an arbitrary (non-lifecycle) event to every Forge mod bus. */
+    public static int postEventEach(java.util.function.Function<ModContainer,
+            ? extends net.minecraftforge.eventbus.api.Event> factory) {
+        int posted = 0;
+        for (ModContainer container : ModList.get().getMods()) {
+            IEventBus bus = container.getEventBus();
+            if (bus == null) {
+                continue;
+            }
+            net.minecraftforge.eventbus.api.Event event = factory.apply(container);
+            try {
+                bus.post(event);
+                posted++;
+            } catch (Throwable failure) {
+                System.err.println("[Puzzle] forge " + event.getClass().getSimpleName()
+                        + " failed for " + container.getModId() + ": " + failure);
+            }
+        }
+        return posted;
     }
 
     private static void postEach(java.util.function.Function<ModContainer, ModLifecycleEvent> factory) {

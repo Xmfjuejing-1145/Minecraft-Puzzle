@@ -16,7 +16,7 @@ import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.objectweb.asm.tree.VarInsnNode;
 
-/** Adds NeoForge's key-conflict-context KeyMapping constructor. */
+/** Adds NeoForge's and Forge's key-conflict-context KeyMapping constructors. */
 public final class KeyMappingCompat {
 
     private static final String DESC = "(Ljava/lang/String;"
@@ -39,11 +39,31 @@ public final class KeyMappingCompat {
             + "Lcom/mojang/blaze3d/platform/InputConstants$Key;"
             + "Ljava/lang/String;)V";
 
+    private static final String FORGE_DESC = "(Ljava/lang/String;"
+            + "Lnet/minecraftforge/client/settings/IKeyConflictContext;"
+            + "Lcom/mojang/blaze3d/platform/InputConstants$Type;ILjava/lang/String;)V";
+
+    private static final String FORGE_MODIFIER_DESC = "(Ljava/lang/String;"
+            + "Lnet/minecraftforge/client/settings/IKeyConflictContext;"
+            + "Lnet/minecraftforge/client/settings/KeyModifier;"
+            + "Lcom/mojang/blaze3d/platform/InputConstants$Type;ILjava/lang/String;)V";
+
+    private static final String FORGE_KEY_DESC = "(Ljava/lang/String;"
+            + "Lnet/minecraftforge/client/settings/IKeyConflictContext;"
+            + "Lnet/minecraftforge/client/settings/KeyModifier;"
+            + "Lcom/mojang/blaze3d/platform/InputConstants$Key;"
+            + "Ljava/lang/String;)V";
+
+    private static final String FORGE_KEY_NO_MODIFIER_DESC = "(Ljava/lang/String;"
+            + "Lnet/minecraftforge/client/settings/IKeyConflictContext;"
+            + "Lcom/mojang/blaze3d/platform/InputConstants$Key;"
+            + "Ljava/lang/String;)V";
+
     private KeyMappingCompat() {
     }
 
-    private static void addKeyConstructor(ClassNode node) {
-        MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC, "<init>", KEY_DESC, null, null);
+    private static void addKeyConstructor(ClassNode node, String desc) {
+        MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC, "<init>", desc, null, null);
         method.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
         method.instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
         method.instructions.add(new VarInsnNode(Opcodes.ALOAD, 4));
@@ -82,8 +102,8 @@ public final class KeyMappingCompat {
         node.methods.add(method);
     }
 
-    private static void addKeyNoModifierConstructor(ClassNode node) {
-        MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC, "<init>", KEY_NO_MODIFIER_DESC, null, null);
+    private static void addKeyNoModifierConstructor(ClassNode node, String desc) {
+        MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC, "<init>", desc, null, null);
         method.instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
         method.instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
         method.instructions.add(new VarInsnNode(Opcodes.ALOAD, 3));
@@ -114,18 +134,38 @@ public final class KeyMappingCompat {
         }
         ClassNode node = new ClassNode();
         new ClassReader(bytes).accept(node, 0);
+        boolean hasDesc = false;
         for (MethodNode method : node.methods) {
             if ("<init>".equals(method.name) && DESC.equals(method.desc)) {
-                return bytes;
+                hasDesc = true;
+                break;
             }
         }
-        addConstructor(node, DESC, 3, 4, 5);
-        addConstructor(node, MODIFIER_DESC, 4, 5, 6);
-        addKeyConstructor(node);
-        addKeyNoModifierConstructor(node);
+        boolean hasForge = false;
+        for (MethodNode method : node.methods) {
+            if ("<init>".equals(method.name) && FORGE_DESC.equals(method.desc)) {
+                hasForge = true;
+                break;
+            }
+        }
+        if (hasDesc && hasForge) {
+            return bytes;
+        }
+        if (!hasDesc) {
+            addConstructor(node, DESC, 3, 4, 5);
+            addConstructor(node, MODIFIER_DESC, 4, 5, 6);
+            addKeyConstructor(node, KEY_DESC);
+            addKeyNoModifierConstructor(node, KEY_NO_MODIFIER_DESC);
+        }
+        if (!hasForge) {
+            addConstructor(node, FORGE_DESC, 3, 4, 5);
+            addConstructor(node, FORGE_MODIFIER_DESC, 4, 5, 6);
+            addKeyConstructor(node, FORGE_KEY_DESC);
+            addKeyNoModifierConstructor(node, FORGE_KEY_NO_MODIFIER_DESC);
+        }
         ClassWriter writer = new ClassWriter(0);
         node.accept(writer);
-        System.out.println("[Puzzle] compat: KeyMapping context constructor provided");
+        System.out.println("[Puzzle] compat: KeyMapping context constructor provided (NeoForge + Forge)");
         return writer.toByteArray();
     }
 }

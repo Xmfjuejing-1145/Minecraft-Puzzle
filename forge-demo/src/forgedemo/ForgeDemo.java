@@ -8,11 +8,13 @@
 package forgedemo;
 
 import net.minecraft.world.item.Item;
+import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.DistExecutor;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
 import net.minecraftforge.fml.event.lifecycle.FMLLoadCompleteEvent;
@@ -37,6 +39,28 @@ public final class ForgeDemo {
         MinecraftForge.EVENT_BUS.addListener(EventPriority.NORMAL, false, ServerStartedEvent.class,
                 event -> System.out.println("[ForgeDemo] server started, item="
                         + PUZZLE_FORGE_ITEM.getId()));
+
+        // F1: priority ordering — HIGHEST must run before LOWEST.
+        PrioritySubscriber prioritySubscriber = new PrioritySubscriber();
+        modBus.register(prioritySubscriber);
+        modBus.post(new PriorityDemoEvent());
+
+        // F1: @Cancelable event — after canceling, only receiveCanceled=true listeners receive it.
+        CancelableSubscriber cancelableSubscriber = new CancelableSubscriber();
+        modBus.register(cancelableSubscriber);
+        modBus.post(new CancelableDemoEvent());
+
+        // F1: unregister — the second post must not reach the subscriber again.
+        UnregisterSubscriber unregisterSubscriber = new UnregisterSubscriber();
+        modBus.register(unregisterSubscriber);
+        modBus.post(new UnregisterDemoEvent());
+        modBus.unregister(unregisterSubscriber);
+        modBus.post(new UnregisterDemoEvent());
+
+        // F1: DistExecutor client branch runs on the client only.
+        DistExecutor.runWhenOn(Dist.CLIENT, () -> () ->
+                System.out.println("[ForgeDemo] DistExecutor client branch executed"));
+
         System.out.println("[ForgeDemo] constructed");
     }
 
@@ -67,6 +91,46 @@ public final class ForgeDemo {
         @SubscribeEvent
         public static void onServerStarted(ServerStartedEvent event) {
             System.out.println("[ForgeDemo] game-bus subscriber saw server started");
+        }
+    }
+
+    /** F1: two @SubscribeEvent methods at opposite priorities on the same event. */
+    static final class PrioritySubscriber {
+        @SubscribeEvent(priority = EventPriority.HIGHEST)
+        public void onHigh(PriorityDemoEvent event) {
+            System.out.println("[ForgeDemo] priority HIGHEST handler ran");
+        }
+
+        @SubscribeEvent(priority = EventPriority.LOWEST)
+        public void onLow(PriorityDemoEvent event) {
+            System.out.println("[ForgeDemo] priority LOWEST handler ran");
+        }
+    }
+
+    /** F1: cancels the event; one listener ignores canceled events, one receives them. */
+    static final class CancelableSubscriber {
+        @SubscribeEvent(priority = EventPriority.HIGH)
+        public void cancel(CancelableDemoEvent event) {
+            System.out.println("[ForgeDemo] cancelable handler cancels event");
+            event.cancel();
+        }
+
+        @SubscribeEvent
+        public void nonReceiving(CancelableDemoEvent event) {
+            System.out.println("[ForgeDemo] cancelable listener (receiveCanceled=false) saw event");
+        }
+
+        @SubscribeEvent(receiveCanceled = true)
+        public void receiving(CancelableDemoEvent event) {
+            System.out.println("[ForgeDemo] cancelable listener (receiveCanceled=true) still received canceled event");
+        }
+    }
+
+    /** F1: removed via unregister before the second post. */
+    static final class UnregisterSubscriber {
+        @SubscribeEvent
+        public void onEvent(UnregisterDemoEvent event) {
+            System.out.println("[ForgeDemo] unregistered listener received first post");
         }
     }
 }

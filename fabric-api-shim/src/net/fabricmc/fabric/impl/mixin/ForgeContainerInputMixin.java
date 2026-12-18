@@ -81,4 +81,21 @@ public interface ForgeContainerInputMixin {
                                                double deltaY, CallbackInfoReturnable<Boolean> cir) {
         ForgeScreenEvents.mouseScrolledPost(this, mouseX, mouseY, deltaX, deltaY);
     }
+
+    @Inject(method = "keyReleased", at = @At("HEAD"), cancellable = true)
+    private void puzzle$forgeKeyReleasedPre(int keyCode, int scanCode, int modifiers,
+                                            CallbackInfoReturnable<Boolean> cir) {
+        if (ForgeScreenEvents.keyReleasedPre(this, keyCode, scanCode, modifiers)) {
+            cir.setReturnValue(true);
+        }
+    }
+
+    @Inject(method = "keyReleased", at = @At("RETURN"), cancellable = true)
+    private void puzzle$forgeKeyReleasedPost(int keyCode, int scanCode, int modifiers,
+                                             CallbackInfoReturnable<Boolean> cir) {
+        boolean handled = cir.getReturnValueZ();
+        if (ForgeScreenEvents.keyReleasedPost(this, keyCode, scanCode, modifiers, handled)) {
+            cir.setReturnValue(true);
+        }
+    }
 }

@@ -44,4 +44,12 @@ public final class ForgeEvents {
         MinecraftForge.EVENT_BUS.post(new ServerStoppedEvent(
                 (net.minecraft.server.MinecraftServer) server));
     }
+
+    public static void clientTickPre() {
+        MinecraftForge.EVENT_BUS.post(new net.minecraftforge.event.TickEvent.ClientTickEvent.Pre());
+    }
+
+    public static void clientTickPost() {
+        MinecraftForge.EVENT_BUS.post(new net.minecraftforge.event.TickEvent.ClientTickEvent.Post());
+    }
 }

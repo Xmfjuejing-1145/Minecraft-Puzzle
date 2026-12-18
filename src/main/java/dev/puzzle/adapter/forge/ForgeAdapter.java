@@ -23,7 +23,9 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -35,6 +37,12 @@ import java.util.zip.ZipFile;
  * <p>Since Forge 50 (1.20.6) the runtime uses Mojang's official mappings, so 1.21.1 Forge mods are
  * compiled against the same namespace Puzzle runs and need no bytecode remapping - only metadata
  * translation, a {@code @Mod} class lookup and the {@code net.minecraftforge.*} shim.</p>
+ *
+ * <p>A single {@code mods.toml} may declare several {@code [[mods]]} entries. Each entry's {@code @Mod}
+ * classes and subscribers are bucketed by mod id; the descriptor keeps flat {@code main}/{@code client}
+ * /{@code subscriber}/{@code subscriberClient} lists (union of every entry) and adds per-mod keys
+ * {@code main:<modId>}, {@code client:<modId>}, {@code subscriber:<modId>},
+ * {@code subscriberClient:<modId>} so entrypoints can be split per mod later.</p>
  */
 public final class ForgeAdapter implements ModAdapter {
 
@@ -43,6 +51,9 @@ public final class ForgeAdapter implements ModAdapter {
     private static final String SUBSCRIBER_ANNOTATION =
             "Lnet/minecraftforge/fml/common/Mod$EventBusSubscriber;";
     private static final String ONLY_IN_ANNOTATION = "Lnet/minecraftforge/api/distmarker/OnlyIn;";
+
+    /** Loader/platform mod ids that describe the game runtime itself, never a Puzzle mod dependency. */
+    private static final Set<String> BUILTIN_MOD_IDS = Set.of("forge", "minecraft", "java");
 
     private static final Pattern BLOCK_HEADER =
             Pattern.compile("(?m)^[ \\t]*\\[\\[([^\\]]+)\\]\\][ \\t]*(?:#.*)?$");
@@ -81,9 +92,7 @@ public final class ForgeAdapter implements ModAdapter {
         String side = System.getProperty("puzzle.side", "server");
         String manifestVersion = manifestAttribute(manifest, "Implementation-Version");
 
-        String modId = null;
-        String version = null;
-        String name = null;
+        List<ModEntry> entries = new ArrayList<>();
         for (Block block : blocks(toml)) {
             if (!block.header().equals("mods")) {
                 continue;
@@ -92,18 +101,21 @@ public final class ForgeAdapter implements ModAdapter {
             if (candidate == null) {
                 continue;
             }
-            modId = candidate;
-            version = scalar(block.body(), "version");
-            name = scalar(block.body(), "displayName");
-            break;
+            String version = scalar(block.body(), "version");
+            if (version != null && version.contains("${file.jarVersion}")) {
+                version = version.replace("${file.jarVersion}",
+                        manifestVersion == null || manifestVersion.isBlank() ? "0.0NONE" : manifestVersion);
+            }
+            entries.add(new ModEntry(candidate, version,
+                    scalar(block.body(), "displayName"), scalar(block.body(), "description")));
         }
-        if (modId == null) {
+        if (entries.isEmpty()) {
             throw new UnsupportedPlatformException("mods.toml has no [[mods]] modId");
         }
-        if (version != null && version.contains("${file.jarVersion}")) {
-            version = version.replace("${file.jarVersion}",
-                    manifestVersion == null || manifestVersion.isBlank() ? "0.0NONE" : manifestVersion);
-        }
+        ModEntry primary = entries.get(0);
+        String modId = primary.modId;
+        String version = primary.version;
+        String name = primary.displayName;
 
         Map<String, String> depends = new LinkedHashMap<>();
         List<String> mixinConfigs = new ArrayList<>();
@@ -111,7 +123,7 @@ public final class ForgeAdapter implements ModAdapter {
             if (block.header().startsWith("dependencies.")) {
                 String dep = scalar(block.body(), "modId");
                 String range = scalar(block.body(), "versionRange");
-                if (dep != null) {
+                if (dep != null && !BUILTIN_MOD_IDS.contains(dep.toLowerCase(Locale.ROOT))) {
                     depends.put(dep, range == null ? "" : range);
                 }
             } else if (block.header().equals("mixins")) {
@@ -129,16 +141,30 @@ public final class ForgeAdapter implements ModAdapter {
             }
         }
 
-        List<String> subscribers = new ArrayList<>();
-        List<String> clientSubscribers = new ArrayList<>();
-        String[] modClasses = findModClasses(jar, modId, subscribers, clientSubscribers);
+        Map<String, List<String>> mainByMod = new LinkedHashMap<>();
+        Map<String, List<String>> clientByMod = new LinkedHashMap<>();
+        Map<String, List<String>> subscriberByMod = new LinkedHashMap<>();
+        Map<String, List<String>> clientSubscriberByMod = new LinkedHashMap<>();
+        for (ModEntry entry : entries) {
+            mainByMod.put(entry.modId, new ArrayList<>());
+            clientByMod.put(entry.modId, new ArrayList<>());
+            subscriberByMod.put(entry.modId, new ArrayList<>());
+            clientSubscriberByMod.put(entry.modId, new ArrayList<>());
+        }
+        scanModClasses(jar, entries, mainByMod, clientByMod, subscriberByMod, clientSubscriberByMod);
+
+        List<String> main = flatten(mainByMod);
+        List<String> client = flatten(clientByMod);
+        List<String> subscribers = flatten(subscriberByMod);
+        List<String> clientSubscribers = flatten(clientSubscriberByMod);
+
         if (clientSideOnly && !"client".equals(side)) {
             System.out.println("[Puzzle] Forge mod " + modId + " is clientSideOnly -> skipped on " + side);
             return new ModDescriptor(modId, version == null ? "1.0.0" : version,
                     name == null ? modId : name, Platform.FORGE, jar,
                     Map.of(), depends, List.of(), List.of("clientSideOnly -> skipped on " + side));
         }
-        if (modClasses[0] == null && modClasses[1] == null) {
+        if (main.isEmpty() && client.isEmpty()) {
             // Bundled jars (JarJar containers) carry their mods under META-INF/jarjar;
             // keep the container registered so nested jars are discovered, but without entrypoints.
             System.out.println("[Puzzle] Forge bundle " + modId + " (nested jars only)");
@@ -151,7 +177,7 @@ public final class ForgeAdapter implements ModAdapter {
             // A client-only Forge mod's constructor runs on the client and may already call
             // Minecraft.getInstance() (Mouse Tweaks does). Dispatch it with the client entrypoints
             // during Minecraft.<init> instead of at registry bootstrap; subscribers follow it there.
-            String entryClass = modClasses[1] != null ? modClasses[1] : modClasses[0];
+            String entryClass = !client.isEmpty() ? client.get(0) : main.get(0);
             entrypoints.put("client", List.of(entryClass));
             List<String> allSubscribers = new ArrayList<>(subscribers);
             allSubscribers.addAll(clientSubscribers);
@@ -160,11 +186,11 @@ public final class ForgeAdapter implements ModAdapter {
             }
             System.out.println("[Puzzle] Forge mod " + modId + " -> client " + entryClass + " (clientSideOnly)");
         } else {
-            if (modClasses[0] != null) {
-                entrypoints.put("main", List.of(modClasses[0]));
+            if (!main.isEmpty()) {
+                entrypoints.put("main", List.copyOf(main));
             }
-            if (modClasses[1] != null) {
-                entrypoints.put("client", List.of(modClasses[1]));
+            if (!client.isEmpty()) {
+                entrypoints.put("client", List.copyOf(client));
             }
             if (!subscribers.isEmpty()) {
                 entrypoints.put("subscriber", List.copyOf(subscribers));
@@ -172,12 +198,97 @@ public final class ForgeAdapter implements ModAdapter {
             if (!clientSubscribers.isEmpty()) {
                 entrypoints.put("subscriberClient", List.copyOf(clientSubscribers));
             }
-            System.out.println("[Puzzle] Forge mod " + modId + " -> " + modClasses[0]
-                    + (modClasses[1] != null ? " (client " + modClasses[1] + ")" : ""));
+            System.out.println("[Puzzle] Forge mod " + modId + " -> " + main.get(0)
+                    + (client.isEmpty() ? "" : " (client " + client.get(0) + ")"));
+        }
+        // Per-mod entrypoint split: each [[mods]] entry gets its own key so a future core change
+        // can instantiate entries independently. Flat keys above remain the union consumed today.
+        for (ModEntry entry : entries) {
+            putIfPresent(entrypoints, "main:" + entry.modId, mainByMod.get(entry.modId));
+            putIfPresent(entrypoints, "client:" + entry.modId, clientByMod.get(entry.modId));
+            putIfPresent(entrypoints, "subscriber:" + entry.modId, subscriberByMod.get(entry.modId));
+            putIfPresent(entrypoints, "subscriberClient:" + entry.modId,
+                    clientSubscriberByMod.get(entry.modId));
         }
         return new ModDescriptor(modId, version == null ? "1.0.0" : version,
                 name == null ? modId : name, Platform.FORGE, jar,
                 entrypoints, depends, mixinConfigs, List.of());
+    }
+
+    /** One {@code [[mods]]} table from mods.toml. */
+    private record ModEntry(String modId, String version, String displayName, String description) {
+    }
+
+    private static List<String> flatten(Map<String, List<String>> byMod) {
+        List<String> result = new ArrayList<>();
+        for (List<String> list : byMod.values()) {
+            for (String className : list) {
+                if (!result.contains(className)) {
+                    result.add(className);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static void putIfPresent(Map<String, List<String>> entrypoints, String key,
+                                     List<String> classes) {
+        if (classes != null && !classes.isEmpty()) {
+            entrypoints.put(key, List.copyOf(classes));
+        }
+    }
+
+    /**
+     * Scans every {@code .class} in the jar and buckets {@code @Mod} entrypoints and
+     * {@code @Mod.EventBusSubscriber} classes by their declared mod id. A subscriber without a
+     * {@code modid} attribute attaches to every declared entry.
+     */
+    private static void scanModClasses(Path jar, List<ModEntry> entries,
+                                       Map<String, List<String>> mainByMod,
+                                       Map<String, List<String>> clientByMod,
+                                       Map<String, List<String>> subscriberByMod,
+                                       Map<String, List<String>> clientSubscriberByMod)
+            throws Exception {
+        try (ZipFile zip = new ZipFile(jar.toFile())) {
+            var entriesEnum = zip.entries();
+            while (entriesEnum.hasMoreElements()) {
+                ZipEntry entry = entriesEnum.nextElement();
+                String entryName = entry.getName();
+                if (!entryName.endsWith(".class") || entryName.contains("META-INF/")) {
+                    continue;
+                }
+                try (InputStream in = zip.getInputStream(entry)) {
+                    String[] found = annotationValues(new ClassReader(in.readAllBytes()));
+                    String className = entryName.substring(0, entryName.length() - 6).replace('/', '.');
+                    if (found[2] != null) {
+                        String declaredMod = found[3];
+                        boolean clientOnly = "client".equals(found[1]);
+                        for (ModEntry modEntry : entries) {
+                            if (declaredMod == null || declaredMod.isEmpty()
+                                    || declaredMod.equals(modEntry.modId)) {
+                                if (clientOnly) {
+                                    clientSubscriberByMod.get(modEntry.modId).add(className);
+                                } else {
+                                    subscriberByMod.get(modEntry.modId).add(className);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    for (ModEntry modEntry : entries) {
+                        if (modEntry.modId.equals(found[0])) {
+                            if ("client".equals(found[1])) {
+                                clientByMod.get(modEntry.modId).add(className);
+                            } else {
+                                mainByMod.get(modEntry.modId).add(className);
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                    // skip unreadable class
+                }
+            }
+        }
     }
 
     private static String readManifest(ZipFile zip) throws Exception {
@@ -266,49 +377,6 @@ public final class ForgeAdapter implements ModAdapter {
                         Pattern.CASE_INSENSITIVE)
                 .matcher(toml);
         return matcher.find() && "true".equalsIgnoreCase(matcher.group(1));
-    }
-
-    /** Returns {@code [mainClass, clientClass]} (clientClass may be null). */
-    private static String[] findModClasses(Path jar, String modId,
-            List<String> subscribers, List<String> clientSubscribers) throws Exception {
-        String main = null;
-        String client = null;
-        try (ZipFile zip = new ZipFile(jar.toFile())) {
-            var entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                String entryName = entry.getName();
-                if (!entryName.endsWith(".class") || entryName.contains("META-INF/")) {
-                    continue;
-                }
-                try (InputStream in = zip.getInputStream(entry)) {
-                    String[] found = annotationValues(new ClassReader(in.readAllBytes()));
-                    String className = entryName.substring(0, entryName.length() - 6).replace('/', '.');
-                    if (found[2] != null) {
-                        String declaredMod = found[3];
-                        if (declaredMod == null || declaredMod.isEmpty() || declaredMod.equals(modId)) {
-                            if ("client".equals(found[1])) {
-                                clientSubscribers.add(className);
-                            } else {
-                                subscribers.add(className);
-                            }
-                        }
-                    }
-                    if (modId.equals(found[0])) {
-                        if ("client".equals(found[1])) {
-                            if (client == null) {
-                                client = className;
-                            }
-                        } else if (main == null) {
-                            main = className;
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    // skip unreadable class
-                }
-            }
-        }
-        return new String[] {main, client};
     }
 
     /**

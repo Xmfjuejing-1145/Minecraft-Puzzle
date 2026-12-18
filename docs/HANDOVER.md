@@ -286,3 +286,25 @@
   - 服务端：`[Puzzle] Forge mod mousetweaks is clientSideOnly -> skipped on server`、`loading Mouse Tweaks 2.26` + `warning: clientSideOnly -> skipped on server`、`Done (1.152s)!`；0 ERROR / 0 Exception。
   - 客户端离屏：`[Puzzle] Forge mod mousetweaks -> client yalter.mousetweaks.forge.MouseTweaksForge (clientSideOnly)`；`Mixing ForgeContainerInputMixin ... into ContainerEventHandler`、`Mixing ForgeScreenInputMixin ... into AbstractContainerScreen`、`Mixing AbstractContainerScreenAccessor from mousetweaks.mixins.json`；`[Mouse Tweaks] Main.initialize()` → 生成 `run-test/config/MouseTweaks.cfg` → `fired late forge lifecycle events for mousetweaks` → `initialised mousetweaks` → `title screen reached at tick 35`；0 ERROR（`mousetweaks.mixins.json` 声明 `JAVA_17` 而类版本 65 的 WARN 无害）。
 - **方案文档**：新增 `docs/FORGE_COMPAT.md`（可行性、现状、架构、P0–P4 分层、F0–F5 里程碑、风险、下一步）。下一步：补 EventBus 语义（优先级 / receiveCanceled / HasResult）、`ForgeConfigSpec`、`client.event.*` 其余事件，并用第二批真实 Forge 模组驱动 F2–F4。
+
+## 17. 2026-12-18 Forge 兼容第二批：EventBus 语义、配置层、客户端输入与五模组矩阵
+
+- **并行推进（3 条工作流合并）**：
+  - **EventBus / FML / Adapter**：`EventBus` 支持 `priority`（`HIGHEST → ... → MONITOR`）/ `receiveCanceled` / `unregister(Object)`（按 owner 移除）与 `BusBuilder` / `IEventExceptionHandler`；新增 `DistExecutor`、`InterModComms`、`IExtensionPoint.DisplayTest`、`LogicalSide`、`FMLEnvironment` / `FMLPaths` / `FMLConfig` / `FMLLoader`；`ModList` 增加 `getModObjectById` / `getModContainerByObject` / `forEachModContainer` / `forEachModInOrder` / `applyForEachModContainer`；`ModContainer` 增加 `getMod / setMod / getNamespace` 与元数据；`ForgeAdapter` 支持多 `[[mods]]` 条目并过滤内置依赖；`forge-demo` 增加 `PriorityDemoEvent` / `CancelableDemoEvent` / `UnregisterDemoEvent` 验收（服务端日志确认 HIGHEST/LOWEST 顺序、取消、`receiveCanceled=true` 仍收到、注销后不再收到、`DistExecutor client branch executed`）。
+  - **配置层**：新增 `ForgeConfigSpec`（NightConfig 3.8.1，Builder / ConfigValue / BooleanValue / IntValue / DoubleValue 等）、`ForgeConfigRegistry`、`ModConfigEvent`、`IConfigSpec`、`ModLoadingContext.registerConfig` / `registerExtensionPoint`；`ForgeLifecycleDriver` 读取 `config/<modid>-<type>.toml` 并投递 `ModConfigEvent`。DayCount 实测：`accepted Forge config daycount-client.toml (CLIENT)` → `loaded Forge config daycount-client.toml for daycount (CLIENT, corrections=12)` → `Loading daycount client config`。
+  - **客户端输入/网络**：新增 `InputEvent`（Key、MouseButton.Pre/Post）、`ClientPlayerNetworkEvent`（LoggingIn/LoggingOut/Clone）、`KeyModifier`、`IKeyConflictContext`、`KeyConflictContext`、`ForgeInputEvents`；新增 mixin `ForgeKeyboardHandlerMixin`（`KeyboardHandler`）、`ForgeMouseHandlerMixin`（`MouseHandler`），`ClientPacketListenerMixin` 投递登录/登出；`ClientTickBridge`（`fabric-api-shim/.../lifecycle`）经 `TickEventsCompat` 驱动 `TickEvent.ClientTickEvent.Pre/Post`；`ScreenEvent.KeyPressed/KeyReleased` + `ForgeScreenKeyMixin`（`Screen`），`ForgeContainerInputMixin` 增加 `keyReleased`；`RegisterKeyMappingsEvent` 在 `ForgeLifecycleDriver.postClientSetup()` 开头发出；新增 `ConfigScreenHandler`、`RenderTooltipEvent.GatherComponents`、`CustomizeGuiOverlayEvent.Chat`、`BuildCreativeModeTabContentsEvent`、`MutableHashedLinkedMap`（后三类仅类形状、暂无触发桥）。
+- **整合修复**：重写 `BuildCreativeModeTabContentsEvent` 避免引用 vanilla `protected` 的 `CreativeModeTab.TabVisibility`；修复 `EventBus.scan` lambda 泛型类型；`KeyMappingCompat` 增加 `net/minecraftforge/client/settings/IKeyConflictContext` 四套构造描述符（含 `KeyModifier`），解决 DayCount `KeyBinding.<clinit>` 的 `NoSuchMethodError`。
+- **验证（Windows 本机，JDK 21，`run-test`）**：
+
+  | 样本 | 服务端 | 离屏客户端 |
+  |---|---|---|
+  | MouseTweaks 2.26 | `clientSideOnly -> skipped on server` | 加载、late lifecycle、标题界面 |
+  | GuiScaleKeys 1.0.0.1 | 正常加载 | 注册 `key.guiscalekeys.decrease_scale` / `increase_scale` |
+  | TagTooltips 1.2.0 | `clientSideOnly -> skipped on server` | 注册 `key.tagtooltips.show_tag_tooltip` |
+  | MacroKeybinds 1.3.1 | 正常加载 | 注册 `key.com.thomas7520.macrokeybinds.openoptions.desc` |
+  | DayCount 1.6.2 | 正常加载 | 配置读取 + `ModConfigEvent` + 注册 `key.daycount.day_count` |
+
+  - 服务端：`Done (1.121s)!`，0 ERROR / 0 Exception。
+  - 客户端五模组矩阵：`title screen reached at tick 35`，`ForgeScreenKeyMixin` / `ForgeContainerInputMixin` / `ForgeScreenInputMixin` / `ForgeKeyboardHandlerMixin` / `ForgeMouseHandlerMixin` 全部注入成功，0 ERROR / 0 Exception（仅 `JAVA_17` Mixin WARN 与既有 demo 模型缺失 WARN）。
+  - `CoordinatesDisplay-forge-13.2.0.jar`：构造期缺外置依赖 BoxLib（`dev.boxadactle.boxlib.gui.config.BOptionScreen`），非独立样本，已从当前矩阵脚本移除，待补 BoxLib 后回归。
+- **文档**：更新 `docs/FORGE_COMPAT.md`（§0 进度、§1.2 改动表、§1.3 验证矩阵、§4 分层状态、§5 F1–F3、§7 下一步）、`docs/CHANGELOG.md`、`docs/COMPATIBILITY.md`。

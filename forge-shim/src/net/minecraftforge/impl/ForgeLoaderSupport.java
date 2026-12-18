@@ -105,39 +105,49 @@ public final class ForgeLoaderSupport {
         IEventBus bus = container.getEventBus();
         FMLJavaModLoadingContext context = new FMLJavaModLoadingContext(container, bus);
         FMLJavaModLoadingContext.push(context);
+        Object instance;
         try {
-            for (Constructor<?> constructor : type.getConstructors()) {
-                Class<?>[] parameters = constructor.getParameterTypes();
-                Object[] arguments = new Object[parameters.length];
-                boolean supported = true;
-                for (int i = 0; i < parameters.length; i++) {
-                    Class<?> parameter = parameters[i];
-                    if (IEventBus.class.isAssignableFrom(parameter)) {
-                        arguments[i] = bus;
-                    } else if (ModContainer.class.isAssignableFrom(parameter)) {
-                        arguments[i] = container;
-                    } else if (parameter.isInstance(context)) {
-                        arguments[i] = context;
-                    } else if (parameter.getName().equals("net.minecraftforge.api.distmarker.Dist")) {
-                        Class<?> dist = Class.forName(parameter.getName(), true,
-                                parameter.getClassLoader());
-                        arguments[i] = Enum.valueOf((Class) dist,
-                                "client".equals(System.getProperty("puzzle.side"))
-                                        ? "CLIENT" : "DEDICATED_SERVER");
-                    } else {
-                        supported = false;
-                        break;
-                    }
-                }
-                if (supported) {
-                    return constructor.newInstance(arguments);
-                }
-            }
-            Constructor<?> noArg = type.getDeclaredConstructor();
-            noArg.setAccessible(true);
-            return noArg.newInstance();
+            instance = construct(type, container, bus, context);
         } finally {
             FMLJavaModLoadingContext.pop();
         }
+        // Client-only Forge mods are constructed during Minecraft.<init>, after the bootStrap-time
+        // lifecycle driver already ran: deliver the pre-client lifecycle events to this late container.
+        net.minecraftforge.fml.event.lifecycle.ForgeLifecycleDriver.fireLate(container);
+        return instance;
+    }
+
+    private static Object construct(Class<?> type, ModContainer container, IEventBus bus,
+                                    FMLJavaModLoadingContext context) throws Exception {
+        for (Constructor<?> constructor : type.getConstructors()) {
+            Class<?>[] parameters = constructor.getParameterTypes();
+            Object[] arguments = new Object[parameters.length];
+            boolean supported = true;
+            for (int i = 0; i < parameters.length; i++) {
+                Class<?> parameter = parameters[i];
+                if (IEventBus.class.isAssignableFrom(parameter)) {
+                    arguments[i] = bus;
+                } else if (ModContainer.class.isAssignableFrom(parameter)) {
+                    arguments[i] = container;
+                } else if (parameter.isInstance(context)) {
+                    arguments[i] = context;
+                } else if (parameter.getName().equals("net.minecraftforge.api.distmarker.Dist")) {
+                    Class<?> dist = Class.forName(parameter.getName(), true,
+                            parameter.getClassLoader());
+                    arguments[i] = Enum.valueOf((Class) dist,
+                            "client".equals(System.getProperty("puzzle.side"))
+                                    ? "CLIENT" : "DEDICATED_SERVER");
+                } else {
+                    supported = false;
+                    break;
+                }
+            }
+            if (supported) {
+                return constructor.newInstance(arguments);
+            }
+        }
+        Constructor<?> noArg = type.getDeclaredConstructor();
+        noArg.setAccessible(true);
+        return noArg.newInstance();
     }
 }

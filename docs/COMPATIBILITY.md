@@ -168,3 +168,21 @@ Forge 50+（1.20.6 起）运行时使用 Mojmap，1.21.1 Forge 模组与 Puzzle 
 冒烟验证（`forge-demo`，`modId=forgedemo`）：服务端 `Done (3.559s)`、客户端离屏到标题界面，0 ERROR；
 `ForgeRegisterEventDriver` 对 90 个注册表投递 90 次，`forgedemo:puzzle_forge_item` 注册成功，
 模组总线 `FMLCommonSetupEvent` / `FMLLoadCompleteEvent` 与游戏总线 `ServerStartedEvent`（监听器与静态订阅两条路径）均有输出。
+
+### Forge 真实模组验证（Mouse Tweaks 2.26，2026-12-18）
+
+首个真实 Forge 1.21.1 模组验收样本 `MouseTweaks-forge-mc1.21-2.26.jar`（仅放在本机 `matrix/forge/mods`，不入库）：
+服务端识别 `clientSideOnly=true` 并跳过（`Done (1.152s)!`，0 ERROR）；客户端离屏完整加载并到达标题界面
+（`title screen reached at tick 35`，0 ERROR），模组生成 `run-test/config/MouseTweaks.cfg`。
+
+本轮为真实模组补齐的能力：
+
+- `ForgeAdapter`：读取 `META-INF/MANIFEST.MF` 折行展开后的 `MixinConfigs`（旧式 ForgeGradle mixin 声明）；顶层标量只取首个 `[[block]]` 前；
+  支持未加引号的 `clientSideOnly=true`；`${file.jarVersion}` 用 `Implementation-Version` 替换；
+- `clientSideOnly` 模组：客户端延迟到 `Minecraft.<init>` 的 `ClientInit` → `ModLoaderImpl.initializeClient()` 构造并发 `clientSubscriber`，
+  构造后由 `ForgeLifecycleDriver.fireLate(container)` 补发 FML 早段事件；服务端清空入口点与 mixin 并输出 warning；
+- `net.minecraftforge.client.event.ScreenEvent`：`MouseButtonPressed` / `MouseButtonReleased` / `MouseDragged` / `MouseScrolled` 及 Pre/Post
+  （Pre 带 `@Cancelable`）；`Event.isCancelable()` 依据 `@Cancelable` 注解自动判定；
+- 屏幕输入注入：`ForgeScreenInputMixin`（`AbstractContainerScreen`）+ `ForgeContainerInputMixin`（接口 mixin `ContainerEventHandler`）
+  → `ForgeScreenEvents`，`ThreadLocal` 防止 `super` 嵌套重复派发，Pre 取消后不触发 Post；调试开关 `-Dpuzzle.debug.forge.screen=true`；
+- `MinecraftForge.registerConfigScreen(Function)` / `registerConfigScreen(BiFunction)`（记录到 `CONFIG_SCREENS`，暂不实际渲染配置屏）。

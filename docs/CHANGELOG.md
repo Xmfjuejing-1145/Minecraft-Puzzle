@@ -14,6 +14,15 @@
 - 新增 `forge-demo/`（`modId=forgedemo`）：`DeferredRegister` 注册物品 + `FMLCommonSetupEvent` / `FMLLoadCompleteEvent` 模组总线监听 + `MinecraftForge.EVENT_BUS` 监听 `ServerStartedEvent`，在服务端与客户端离屏冒烟中均验证通过（0 ERROR）。
 - `Launch`：客户端主类替换新增 `cpw.mods.bootstraplauncher.` / `cpw.mods.modlauncher.` 前缀，NeoForge/Forge 合并版版本 json 可直接启动不再需要改 `mainClass`。
 
+### Forge 真实模组兼容：Mouse Tweaks 2.26（首个真实样本）
+
+- `ForgeAdapter`：读取 `META-INF/MANIFEST.MF`（折行展开）把 `MixinConfigs` 并入 mixin 配置列表；顶层标量只取首个 `[[block]]` 之前；支持未加引号的 `clientSideOnly=true`；`${file.jarVersion}` 用 `Implementation-Version` 替换（缺省 `0.0NONE`）。
+- `clientSideOnly` 模组：服务端清空入口点与 mixin 并输出 warning；客户端延迟到 `Minecraft.<init>` 的 `ClientInit` → `ModLoaderImpl.initializeClient()` 再构造，订阅者合并为 `clientSubscriber` 同批注册，构造后由 `ForgeLifecycleDriver.fireLate(container)` 补发 FML 早段生命周期事件。
+- 新增 `net.minecraftforge.client.event.ScreenEvent`（`MouseButtonPressed` / `MouseButtonReleased` / `MouseDragged` / `MouseScrolled` 及 Pre/Post，Pre 带 `@Cancelable`）；`Event.isCancelable()` 按 `@Cancelable` 注解自动判定；`MinecraftForge.registerConfigScreen(Function/BiFunction)` 接收配置屏工厂。
+- 屏幕输入桥：新增 `ForgeScreenEvents` 与客户端 mixin `ForgeScreenInputMixin`（`AbstractContainerScreen`）、接口 mixin `ForgeContainerInputMixin`（`ContainerEventHandler`），`ThreadLocal` 防 `super` 嵌套重复派发，Pre 取消后不触发 Post；调试开关 `-Dpuzzle.debug.forge.screen=true`。
+- 验证：Mouse Tweaks 2.26 服务端 `clientSideOnly -> skipped` + `Done (1.152s)!`；客户端离屏加载 mixin、生成 `run-test/config/MouseTweaks.cfg`、`fired late forge lifecycle events for mousetweaks`、`title screen reached at tick 35`，0 ERROR。
+- 新增 `docs/FORGE_COMPAT.md`（兼容方案：现状、架构、API 分层 P0–P4、里程碑 F0–F5、风险与下一步）；`tools/pdt-go/audit.go` 的 `extraRoots` 加入 `forge-shim/src`。
+
 ## 0.1.0 — 首个可交付版本
 
 ### 加载与运行时

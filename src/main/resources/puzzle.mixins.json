@@ -9,6 +9,10 @@
     "ClientPacketListenerMixin",
     "PayloadCodecMixin"
   ],
+  "client": [
+    "ForgeScreenInputMixin",
+    "ForgeContainerInputMixin"
+  ],
   "injectors": {
     "defaultRequire": 1
   }

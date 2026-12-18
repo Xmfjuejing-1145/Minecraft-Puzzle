@@ -40,6 +40,32 @@ public final class ForgeLifecycleDriver {
 
     private static boolean clientSetupDone;
 
+    /**
+     * Delivers the setup-stage lifecycle events to a container that was created after the main
+     * {@link #fire()} pass (client-only Forge mods are constructed during {@code Minecraft.<init>}).
+     * No-op for containers that already existed when {@link #fire()} ran.
+     */
+    public static synchronized void fireLate(ModContainer container) {
+        if (!fired || clientSetupDone || container == null || container.getEventBus() == null) {
+            return;
+        }
+        postOne(container, FMLCommonSetupEvent::new);
+        postOne(container, InterModEnqueueEvent::new);
+        postOne(container, InterModProcessEvent::new);
+        System.out.println("[Puzzle] fired late forge lifecycle events for " + container.getModId());
+    }
+
+    private static void postOne(ModContainer container,
+                                java.util.function.Function<ModContainer, ModLifecycleEvent> factory) {
+        ModLifecycleEvent event = factory.apply(container);
+        try {
+            container.getEventBus().post(event);
+        } catch (Throwable failure) {
+            System.err.println("[Puzzle] forge " + event.getClass().getSimpleName()
+                    + " failed for " + container.getModId() + ": " + failure);
+        }
+    }
+
     /** Client setup, fired together with the NeoForge client setup hook. */
     public static synchronized void postClientSetup() {
         if (clientSetupDone) {

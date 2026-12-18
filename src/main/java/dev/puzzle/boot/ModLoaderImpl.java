@@ -88,8 +88,21 @@ public final class ModLoaderImpl implements Loader {
                     dispatch(mod, entrypoint);
                 }
             }
-            registerSubscribers(mod);
+            if (!deferredForgeClient(mod)) {
+                registerSubscribers(mod);
+            }
         }
+    }
+
+    /**
+     * Client-only Forge mods ({@code clientSideOnly=true} in mods.toml) are constructed with the
+     * client entrypoints during {@code Minecraft.<init>}, because their constructor may already use
+     * {@code Minecraft.getInstance()}. Their subscribers are registered at the same point.
+     */
+    private static boolean deferredForgeClient(ModDescriptor mod) {
+        return mod.platform() == dev.puzzle.adapter.Platform.FORGE
+                && mod.entrypoints("main").isEmpty()
+                && !mod.entrypoints("client").isEmpty();
     }
 
     /** Client entrypoints run after Minecraft exists, like Fabric's client init phase. */
@@ -103,6 +116,9 @@ public final class ModLoaderImpl implements Loader {
         for (ModDescriptor mod : dependencyOrdered()) {
             for (String entrypoint : mod.entrypoints("client")) {
                 dispatch(mod, entrypoint);
+            }
+            if (deferredForgeClient(mod)) {
+                registerSubscribers(mod);
             }
         }
     }
@@ -119,6 +135,7 @@ public final class ModLoaderImpl implements Loader {
         java.util.List<String> names = new java.util.ArrayList<>(mod.entrypoints("subscriber"));
         if ("client".equals(side)) {
             names.addAll(mod.entrypoints("subscriberClient"));
+            names.addAll(mod.entrypoints("clientSubscriber"));
         }
         if (names.isEmpty()) {
             return;

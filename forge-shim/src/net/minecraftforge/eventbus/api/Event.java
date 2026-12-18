@@ -14,8 +14,15 @@ public class Event {
     private Result result;
     private EventPriority phase = EventPriority.NORMAL;
 
+    private static final ClassValue<Boolean> CANCELABLE = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            return type.isAnnotationPresent(Cancelable.class);
+        }
+    };
+
     public boolean isCancelable() {
-        return false;
+        return CANCELABLE.get(getClass());
     }
 
     public boolean isCanceled() {

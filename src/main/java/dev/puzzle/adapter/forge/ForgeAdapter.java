@@ -64,16 +64,22 @@ public final class ForgeAdapter implements ModAdapter {
     @Override
     public ModDescriptor read(Path jar, AdapterContext context) throws Exception {
         String toml;
+        String manifest;
         try (ZipFile zip = new ZipFile(jar.toFile())) {
             try (InputStream in = zip.getInputStream(zip.getEntry(METADATA))) {
                 toml = new String(in.readAllBytes(), StandardCharsets.UTF_8);
             }
+            manifest = readManifest(zip);
         }
-        String loader = scalar(toml, "modLoader");
+        String header = topLevel(toml);
+        String loader = scalar(header, "modLoader");
         if (loader != null && !loader.equals("javafml") && !loader.equals("lowcodefml")) {
             throw new UnsupportedPlatformException("mods.toml modLoader=" + loader
                     + " is not javafml; Forge language providers are not supported");
         }
+        boolean clientSideOnly = boolScalar(header, "clientSideOnly");
+        String side = System.getProperty("puzzle.side", "server");
+        String manifestVersion = manifestAttribute(manifest, "Implementation-Version");
 
         String modId = null;
         String version = null;
@@ -94,6 +100,10 @@ public final class ForgeAdapter implements ModAdapter {
         if (modId == null) {
             throw new UnsupportedPlatformException("mods.toml has no [[mods]] modId");
         }
+        if (version != null && version.contains("${file.jarVersion}")) {
+            version = version.replace("${file.jarVersion}",
+                    manifestVersion == null || manifestVersion.isBlank() ? "0.0NONE" : manifestVersion);
+        }
 
         Map<String, String> depends = new LinkedHashMap<>();
         List<String> mixinConfigs = new ArrayList<>();
@@ -111,10 +121,23 @@ public final class ForgeAdapter implements ModAdapter {
                 }
             }
         }
+        // Older ForgeGradle jars (e.g. Mouse Tweaks) declare mixin configs in the manifest
+        // ("MixinConfigs: a.mixins.json,b.mixins.json") instead of a [[mixins]] toml table.
+        for (String config : manifestAttributes(manifest, "MixinConfigs")) {
+            if (!mixinConfigs.contains(config)) {
+                mixinConfigs.add(config);
+            }
+        }
 
         List<String> subscribers = new ArrayList<>();
         List<String> clientSubscribers = new ArrayList<>();
         String[] modClasses = findModClasses(jar, modId, subscribers, clientSubscribers);
+        if (clientSideOnly && !"client".equals(side)) {
+            System.out.println("[Puzzle] Forge mod " + modId + " is clientSideOnly -> skipped on " + side);
+            return new ModDescriptor(modId, version == null ? "1.0.0" : version,
+                    name == null ? modId : name, Platform.FORGE, jar,
+                    Map.of(), depends, List.of(), List.of("clientSideOnly -> skipped on " + side));
+        }
         if (modClasses[0] == null && modClasses[1] == null) {
             // Bundled jars (JarJar containers) carry their mods under META-INF/jarjar;
             // keep the container registered so nested jars are discovered, but without entrypoints.
@@ -124,23 +147,87 @@ public final class ForgeAdapter implements ModAdapter {
                     Map.of(), depends, mixinConfigs, List.of());
         }
         Map<String, List<String>> entrypoints = new LinkedHashMap<>();
-        if (modClasses[0] != null) {
-            entrypoints.put("main", List.of(modClasses[0]));
+        if (clientSideOnly) {
+            // A client-only Forge mod's constructor runs on the client and may already call
+            // Minecraft.getInstance() (Mouse Tweaks does). Dispatch it with the client entrypoints
+            // during Minecraft.<init> instead of at registry bootstrap; subscribers follow it there.
+            String entryClass = modClasses[1] != null ? modClasses[1] : modClasses[0];
+            entrypoints.put("client", List.of(entryClass));
+            List<String> allSubscribers = new ArrayList<>(subscribers);
+            allSubscribers.addAll(clientSubscribers);
+            if (!allSubscribers.isEmpty()) {
+                entrypoints.put("clientSubscriber", List.copyOf(allSubscribers));
+            }
+            System.out.println("[Puzzle] Forge mod " + modId + " -> client " + entryClass + " (clientSideOnly)");
+        } else {
+            if (modClasses[0] != null) {
+                entrypoints.put("main", List.of(modClasses[0]));
+            }
+            if (modClasses[1] != null) {
+                entrypoints.put("client", List.of(modClasses[1]));
+            }
+            if (!subscribers.isEmpty()) {
+                entrypoints.put("subscriber", List.copyOf(subscribers));
+            }
+            if (!clientSubscribers.isEmpty()) {
+                entrypoints.put("subscriberClient", List.copyOf(clientSubscribers));
+            }
+            System.out.println("[Puzzle] Forge mod " + modId + " -> " + modClasses[0]
+                    + (modClasses[1] != null ? " (client " + modClasses[1] + ")" : ""));
         }
-        if (modClasses[1] != null) {
-            entrypoints.put("client", List.of(modClasses[1]));
-        }
-        if (!subscribers.isEmpty()) {
-            entrypoints.put("subscriber", List.copyOf(subscribers));
-        }
-        if (!clientSubscribers.isEmpty()) {
-            entrypoints.put("subscriberClient", List.copyOf(clientSubscribers));
-        }
-        System.out.println("[Puzzle] Forge mod " + modId + " -> " + modClasses[0]
-                + (modClasses[1] != null ? " (client " + modClasses[1] + ")" : ""));
         return new ModDescriptor(modId, version == null ? "1.0.0" : version,
                 name == null ? modId : name, Platform.FORGE, jar,
                 entrypoints, depends, mixinConfigs, List.of());
+    }
+
+    private static String readManifest(ZipFile zip) throws Exception {
+        ZipEntry entry = zip.getEntry("META-INF/MANIFEST.MF");
+        if (entry == null) {
+            return "";
+        }
+        try (InputStream in = zip.getInputStream(entry)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Value of a manifest main attribute (continuation lines unfolded), or null. */
+    private static String manifestAttribute(String manifest, String name) {
+        List<String> values = manifestAttributes(manifest, name);
+        return values.isEmpty() ? null : values.get(0);
+    }
+
+    /**
+     * All comma separated values of a manifest main attribute. Manifest lines longer than 72 bytes
+     * are folded with a leading space on the next line, so unfold before matching.
+     */
+    private static List<String> manifestAttributes(String manifest, String name) {
+        List<String> values = new ArrayList<>();
+        if (manifest == null || manifest.isEmpty()) {
+            return values;
+        }
+        String unfolded = manifest.replace("\r\n", "\n").replace('\r', '\n').replace("\n ", "");
+        for (String line : unfolded.split("\n")) {
+            int colon = line.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            if (!line.substring(0, colon).trim().equalsIgnoreCase(name)) {
+                continue;
+            }
+            for (String part : line.substring(colon + 1).split(",")) {
+                String value = part.trim();
+                if (!value.isEmpty() && !values.contains(value)) {
+                    values.add(value);
+                }
+            }
+        }
+        return values;
+    }
+
+    /** The TOML text before the first {@code [[block]]} header (top-level scalars only). */
+    private static String topLevel(String toml) {
+        Matcher matcher = BLOCK_HEADER.matcher(toml);
+        return matcher.find() ? toml.substring(0, matcher.start()) : toml;
     }
 
     private record Block(String header, String body) {
@@ -170,6 +257,15 @@ public final class ForgeAdapter implements ModAdapter {
                 .compile("(?m)^\\s*" + Pattern.quote(key) + "\\s*=\\s*\"([^\"]*)\"")
                 .matcher(toml);
         return matcher.find() ? matcher.group(1) : null;
+    }
+
+    /** Reads an unquoted (or quoted) TOML boolean such as {@code clientSideOnly=true}. */
+    private static boolean boolScalar(String toml, String key) {
+        Matcher matcher = Pattern
+                .compile("(?m)^\\s*" + Pattern.quote(key) + "\\s*=\\s*\"?(true|false)\"?\\s*(?:#.*)?$",
+                        Pattern.CASE_INSENSITIVE)
+                .matcher(toml);
+        return matcher.find() && "true".equalsIgnoreCase(matcher.group(1));
     }
 
     /** Returns {@code [mainClass, clientClass]} (clientClass may be null). */

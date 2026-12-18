@@ -144,6 +144,7 @@ func runAudit() auditResult {
 		filepath.Join(root, "src", "main", "java"),
 		filepath.Join(root, "fabric-api-shim", "src"),
 		filepath.Join(root, "neoforge-shim", "src"),
+		filepath.Join(root, "forge-shim", "src"),
 	}
 	for _, base := range extraRoots {
 		_ = filepath.Walk(base, func(path string, info os.FileInfo, err error) error {

@@ -10,11 +10,11 @@ package dev.puzzle.platform.forge.family.lifecycle;
 import java.util.Objects;
 
 /**
- * 双总线骨架（重构方案 §4.1-5）：一个 mod bus + 一个 game bus，分别承载生命周期与玩法事件；
+ * 双总线（重构方案 §4.1-5）：一个 mod bus + 一个 game bus，分别承载生命周期与玩法事件；
  * 冻结语义整体下沉到两条总线。总线之间不互转订阅者（不变量 I4）。
  *
  * <p>当前生命周期阶段由 {@link #advanceTo(LifecyclePhase)} 单向推进；阶段顺序见
- * {@link LifecyclePhase}。</p>
+ * {@link LifecyclePhase}。每次推进都会在 mod bus 上派发一条 {@link LifecyclePhaseEvent}。</p>
  */
 public final class DualBus {
 
@@ -48,13 +48,21 @@ public final class DualBus {
         return phase;
     }
 
-    /** Advance the lifecycle phase; phases only move forward. */
-    public synchronized void advanceTo(LifecyclePhase next) {
+    /**
+     * Advance the lifecycle phase; phases only move forward. After the phase has been switched, a
+     * {@link LifecyclePhaseEvent} is posted on the <b>mod bus</b> (never the game bus, invariant I4).
+     */
+    public void advanceTo(LifecyclePhase next) {
         Objects.requireNonNull(next, "next");
-        if (!next.isAfter(phase)) {
-            throw new IllegalStateException("phase cannot go backward: " + phase + " -> " + next);
+        LifecyclePhase previous;
+        synchronized (this) {
+            if (!next.isAfter(phase)) {
+                throw new IllegalStateException("phase cannot go backward: " + phase + " -> " + next);
+            }
+            previous = phase;
+            phase = next;
         }
-        phase = next;
+        modBus.post(new LifecyclePhaseEvent(previous, next));
     }
 
     /** Freeze both buses (registry window closed). */

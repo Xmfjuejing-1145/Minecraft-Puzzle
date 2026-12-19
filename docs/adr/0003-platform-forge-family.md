@@ -1,6 +1,9 @@
 # ADR-0003：platform-forge-family 起步骨架（P4 第一波，行为零变化）
 
 - 状态：已接受（2026-12-19，P4 起步）
+  - 后续进展（2026-12-19，P4 第二波）：阶段 B（AT → ACCESS 阶段 transformer）、阶段 C（双总线事件分发语义）、
+    阶段 H（`ForgeProfile`/`NeoForgeProfile`/`PlatformProfiles`）已落地，见 [ADR-0004](0004-forge-family-dispatch-and-access.md)。
+    其中事件优先级语义按 Forge 约定修正为 **higher runs first**（本 ADR 骨架期 Javadoc 的 “lower runs first” 为占位说明）。
 - 适用范围：`src/main/java/dev/puzzle/platform/forge/family/**`（Forge 系共享内核骨架）；`tools/kernel_selftest/PlatformForgeFamilySelfTest.java`
 - 依据：《Forge 块路线纠正与重构方案》§3.1 / §3.3 / §3.5 / §4.1 / §5 P4 / §8.1
 - 关联：[ADR-0001](0001-kernel-invariants.md) 六条不变量（I1 内核零平台/原版类型；I2 变换只在管线内；I4 平台总线由适配器自实现）；[ADR-0002](0002-mixin-engine.md) Mixin 引擎决策门

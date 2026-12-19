@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -368,6 +369,32 @@ def _puzzle_launcher() -> Path:
     return ROOT / "puzzle"
 
 
+def _find_git_bash() -> str | None:
+    """Locate an MSYS/Git-Bash shell that can mount the Windows repository.
+
+    `shutil.which("bash")` on Windows often resolves to the WSL stub in System32, which cannot
+    see the Windows drive; prefer PUZZLE_BASH and the usual Git for Windows install paths.
+    """
+    candidates: list[str] = []
+    if os.environ.get("PUZZLE_BASH"):
+        candidates.append(os.environ["PUZZLE_BASH"])
+    candidates.append(shutil.which("bash") or "")
+    candidates.extend([
+        r"C:\Program Files\Git\bin\bash.exe",
+        r"C:\Program Files\Git\usr\bin\bash.exe",
+        r"D:\Git\bin\bash.exe",
+        r"E:\Git\bin\bash.exe",
+    ])
+    for candidate in candidates:
+        if not candidate or not os.path.isfile(candidate):
+            continue
+        normalized = candidate.replace("/", "\\").lower()
+        if normalized.endswith("system32\\bash.exe"):
+            continue
+        return candidate
+    return None
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     if not any(BUILD_MODS.glob("*.jar")):
         record = {"status": "skip", "reason": "no compiled probes in conformance/build/mods"}
@@ -388,28 +415,35 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     cmd = [
         str(launcher), "--game-dir", str(game_dir), "--mods", str(BUILD_MODS),
-        "--accept-eula", "--", "--nogui", "--port", str(args.port),
+        "--accept-eula",
     ]
+    version_json = os.environ.get("PUZZLE_VERSION_JSON")
+    if version_json:
+        cmd += ["--version-json", version_json]
+        meta = os.environ.get("PUZZLE_META")
+        if meta:
+            cmd += ["--libraries-dir", os.path.join(meta, "libraries")]
+    cmd += ["--", "--nogui", "--port", str(args.port)]
     # On Windows `puzzle` is a bash script expecting an MSYS/Git-Bash shell that mounts the
     # repository. The WSL bash.exe (system32) cannot reach the Windows E: drive, so skip rather
     # than record a misleading crash.
     if os.name == "nt":
-        bash = shutil.which("bash")
-        if bash and bash.lower().endswith("system32\\bash.exe"):
+        bash = _find_git_bash()
+        if not bash:
             record = {
                 "status": "skip",
-                "reason": "仅检测到 WSL bash.exe（system32），无法挂载 Windows 仓库；./puzzle 启动需要 Git Bash/MSYS2 或完整服务端环境。",
+                "reason": "未找到 Git Bash / MSYS2（仅 WSL system32 bash 或不存在）；./puzzle 启动需要 Git Bash/MSYS2 或完整服务端环境。",
                 "log": str(log_path.relative_to(ROOT)),
                 "note": "运行期执行需完整环境；未在可用环境中启动时不计为 PASS。",
             }
-            log_path.write_text("WSL bash cannot access the Windows repository; launcher not started.\n",
+            log_path.write_text("No Git Bash / MSYS2 shell found; launcher not started.\n",
                                 encoding="utf-8")
             _write_run_report(record)
             print("[conformance] run: skip (launcher shell unavailable)")
             return 0
-        if bash:
-            cmd = [bash, "-lc", "cd " + str(ROOT).replace("\\", "/") + " && ./puzzle "
-                   + " ".join(cmd[1:])]
+        bash_args = " ".join(shlex.quote(a.replace("\\", "/")) for a in cmd[1:])
+        cmd = [bash, "-lc", "cd " + shlex.quote(str(ROOT).replace("\\", "/"))
+               + " && ./puzzle " + bash_args]
 
     print(f"[conformance] launching: {' '.join(cmd)}")
     start = time.time()
@@ -425,7 +459,19 @@ def cmd_run(args: argparse.Namespace) -> int:
         if proc.poll() is not None:
             break
         time.sleep(1)
-    if proc.poll() is None:
+    if os.name == "nt":
+        # The launcher is a bash script that spawns a JVM which in turn spawns the server JVM;
+        # MSYS bash does not propagate process-tree termination reliably, so stop the tree and
+        # then any remaining process whose command line still points at the probe game directory.
+        _kill_windows_tree(proc, game_dir)
+        try:
+            proc.wait(timeout=10)
+        except Exception:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+    elif proc.poll() is None:
         proc.terminate()
         try:
             proc.wait(timeout=15)
@@ -440,16 +486,46 @@ def cmd_run(args: argparse.Namespace) -> int:
                 reason = line.strip()[:160]
                 break
 
+    probe_lines = [line.strip()[:200] for line in text.splitlines() if "[probe-" in line]
+    failure_lines = [line.strip()[:200] for line in text.splitlines()
+                     if "FATAL" in line or "InvalidInjectionException" in line
+                     or "InjectionError" in line]
     record = {
         "status": "pass" if ok else "skip",
         "reason": reason,
         "seconds": round(time.time() - start, 1),
         "log": str(log_path.relative_to(ROOT)),
-        "note": "运行期执行需完整环境；未在可用环境中启动时不计为 PASS。",
+        "probeLines": probe_lines[:25],
+        "failureLines": failure_lines[:10],
+        "note": "运行期执行需完整环境；未在可用环境中启动时不计为 PASS。pass 仅表示探针服务端启动到 Done；各探针契约断言见 probeLines / failureLines。",
     }
     _write_run_report(record)
     print(f"[conformance] run: {record['status']} ({reason})")
     return 0
+
+
+def _kill_windows_tree(proc: subprocess.Popen, game_dir: Path) -> None:
+    """Stop the launcher/bash/JVM process tree started by cmd_run on Windows."""
+    try:
+        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                       capture_output=True, check=False)
+    except OSError:
+        pass
+    parts = [p for p in Path(game_dir).parts if p][-3:]
+    if not parts:
+        return
+    like = "*" + "*".join(parts) + "*"
+    script = (
+        "Get-CimInstance Win32_Process | Where-Object { "
+        "($_.Name -eq 'java.exe' -or $_.Name -eq 'bash.exe') -and "
+        "$_.CommandLine -like '" + like + "' } | ForEach-Object { "
+        "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    try:
+        subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                       capture_output=True, check=False)
+    except OSError:
+        pass
 
 
 def _write_run_report(record: dict) -> None:

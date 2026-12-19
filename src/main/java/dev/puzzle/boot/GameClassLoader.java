@@ -43,7 +43,7 @@ public final class GameClassLoader extends URLClassLoader {
         dev.puzzle.kernel.TransformSide side = dev.puzzle.kernel.TransformSide.current();
         String platform = System.getProperty("puzzle.platform", "unknown");
         this.compatTransformer = new TransformPipeline("compat", CompatPatches.stages(this), this, side, platform);
-        this.postGenerate = new TransformPipeline("post", java.util.List.of(
+        java.util.List<dev.puzzle.kernel.ClassTransformer> postStages = new java.util.ArrayList<>(java.util.List.of(
                 new AccessWidenerTransformer(),
                 new MixinTransformer(this::getTransformer, this),
                 new dev.puzzle.compat.BlockPostStage(),
@@ -52,7 +52,14 @@ public final class GameClassLoader extends URLClassLoader {
                 // Run the interface graft once more after Mixin: some mixins copy their members into the target but never add the interface they declare (observed with FerriteCore's FastMapStateHolderMixin on…
                 new dev.puzzle.kernel.transform.MixinInterfaceStage(this),
                 new dev.puzzle.kernel.transform.MutableFieldStage(),
-                new AbstractDefaultMethodCompat()), this, side, platform);
+                new AbstractDefaultMethodCompat()));
+        if (dev.puzzle.platform.forge.family.FamilyRuntime.accessTransformersEnabled()) {
+            // P4 phase B opt-in (default off): forge-family AT rules run in ACCESS right after the access widener.
+            postStages.add(dev.puzzle.platform.forge.family.FamilyRuntime.accessTransformer());
+            System.out.println("[Puzzle] platform-forge-family ACCESS transformer enabled (-D"
+                    + dev.puzzle.platform.forge.family.FamilyRuntime.ACCESS_PROPERTY + "=true)");
+        }
+        this.postGenerate = new TransformPipeline("post", postStages, this, side, platform);
         if (dev.puzzle.kernel.Diag.enabled("transform")) {
             reportPipelineConflicts(compatTransformer);
             reportPipelineConflicts(postGenerate);

@@ -163,6 +163,10 @@ public final class Bootstrap {
         }
         System.setProperty("puzzle.platform",
                 activePlatforms.isEmpty() ? "none" : String.join("+", activePlatforms));
+        if (dev.puzzle.platform.PlatformProfiles.registerIfEnabled()) {
+            System.out.println("[Puzzle] platform-forge-family profiles registered (opt-in -D"
+                    + dev.puzzle.platform.PlatformProfiles.REGISTER_PROPERTY + "=true)");
+        }
         java.util.List<dev.puzzle.api.ModInfo> earlyInfos = new java.util.ArrayList<>();
         for (dev.puzzle.adapter.ModDescriptor descriptor : plan.mods()) {
             earlyInfos.add(new dev.puzzle.api.ModInfo(descriptor.id(), descriptor.version(),

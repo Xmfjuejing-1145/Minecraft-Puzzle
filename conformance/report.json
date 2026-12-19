@@ -739,9 +739,36 @@
     ]
   },
   "run": {
-    "status": "skip",
-    "reason": "\u4ec5\u68c0\u6d4b\u5230 WSL bash.exe\uff08system32\uff09\uff0c\u65e0\u6cd5\u6302\u8f7d Windows \u4ed3\u5e93\uff1b./puzzle \u542f\u52a8\u9700\u8981 Git Bash/MSYS2 \u6216\u5b8c\u6574\u670d\u52a1\u7aef\u73af\u5883\u3002",
+    "status": "pass",
+    "reason": "ok",
+    "seconds": 19.8,
     "log": "conformance\\run.log",
-    "note": "\u8fd0\u884c\u671f\u6267\u884c\u9700\u5b8c\u6574\u73af\u5883\uff1b\u672a\u5728\u53ef\u7528\u73af\u5883\u4e2d\u542f\u52a8\u65f6\u4e0d\u8ba1\u4e3a PASS\u3002"
+    "probeLines": [
+      "[Puzzle] mixin skipped after apply failure: probe-mixin.mixins.json:entity.PlayerProbeMixin (target net.minecraft.world.entity.player.Player) reason=MixinTransformerError: An unexpected critical error",
+      "[probe-at] constructed",
+      "[probe-capability] constructed",
+      "[probe-lifecycle] constructed",
+      "[probe-linkage] constructed, props=net.minecraft.world.item.Item$Properties@76405c4e",
+      "[probe-network] constructed, channel=SimpleChannel[probe-network:main]",
+      "[probe-registry] constructed",
+      "[probe-resource] packType=SERVER_DATA probe=probe-resource:probe.json",
+      "[probe-lifecycle] common setup",
+      "[probe-registry] item present=true resolved=probe-registry:probe_item",
+      "[probe-lifecycle] load complete",
+      "[09:36:40] [Server thread/INFO]: [STDOUT]: [probe-lifecycle] server started"
+    ],
+    "failureLines": [
+      "[09:36:27] [MixinProcessor/FATAL] /********************************************************************************************************************************************************************/",
+      "[09:36:27] [MixinProcessor/FATAL] /*                                                                          Invalid Mixin                                                                           */",
+      "[09:36:27] [MixinProcessor/FATAL] /*------------------------------------------------------------------------------------------------------------------------------------------------------------------*/",
+      "[09:36:27] [MixinProcessor/FATAL] /*     Action : APPLY                                                                                                                                               */",
+      "[09:36:27] [MixinProcessor/FATAL] /*      Mixin : dev.puzzle.conformance.mixin.entity.PlayerProbeMixin                                                                                                */",
+      "[09:36:27] [MixinProcessor/FATAL] /*     Config : probe-mixin.mixins.json                                                                                                                             */",
+      "[09:36:27] [MixinProcessor/FATAL] /*      ModId : (unknown)                                                                                                                                           */",
+      "[09:36:27] [MixinProcessor/FATAL] /*      Phase : DEFAULT                                                                                                                                             */",
+      "[09:36:27] [MixinProcessor/FATAL] /*------------------------------------------------------------------------------------------------------------------------------------------------------------------*/",
+      "[09:36:27] [MixinProcessor/FATAL] /*     org.spongepowered.asm.mixin.injection.throwables.InvalidInjectionException                                                                                   */"
+    ],
+    "note": "\u8fd0\u884c\u671f\u6267\u884c\u9700\u5b8c\u6574\u73af\u5883\uff1b\u672a\u5728\u53ef\u7528\u73af\u5883\u4e2d\u542f\u52a8\u65f6\u4e0d\u8ba1\u4e3a PASS\u3002pass \u4ec5\u8868\u793a\u63a2\u9488\u670d\u52a1\u7aef\u542f\u52a8\u5230 Done\uff1b\u5404\u63a2\u9488\u5951\u7ea6\u65ad\u8a00\u89c1 probeLines / failureLines\u3002"
   }
 }

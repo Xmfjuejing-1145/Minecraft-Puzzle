@@ -14,12 +14,16 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * AccessTransformer 桥接契约骨架（重构方案 §3.3 / §4.1-2）：解析 Forge AT 语法行并产出
- * 不可变的访问变更表，供后续 ACCESS 阶段 transformer 替换现有兼容层。
+ * AccessTransformer 桥接（重构方案 §3.3 / §4.1-2）：解析 Forge AT 语法行并产出不可变的访问变更表
+ * （{@link AccessChangeTable}），由 ACCESS 阶段的 {@link AccessChangeTransformer} 应用。
  *
- * <p>Forge AT 行格式：{@code <access> <owner> <member> <descriptor>}，其中 member 与
- * descriptor 可缺省（整类放宽）。AT 与 AW 各自解析后落到同一访问变更表（方案 §3.3）；
- * 本波次只定义解析/数据契约，<b>不做字节码改写</b>，也不触碰任何原版类。</p>
+ * <p>Forge AT 行格式：{@code <access[-f|+f]> <owner> [<member>[<descriptor>] | <name>(<descriptor>)]}，
+ * 其中 member 与 descriptor 可缺省（整类放宽）；{@code #} 之后为行尾注释；修饰符可带
+ * {@code -f}（移除 final，如 {@code public-f}）或 {@code +f}（加 final）后缀。AT 与 AW 各自解析后落到
+ * 同一访问变更表（方案 §3.3）。</p>
+ *
+ * <p><b>只放宽、不收窄</b>：与现有兼容层一致，{@code private}/{@code default} 目标仅被解析记录，
+ * 不会把成员收窄到更低的访问级别。</p>
  */
 public final class AccessTransformerBridge {
 
@@ -43,24 +47,48 @@ public final class AccessTransformerBridge {
         public int flag() {
             return flag;
         }
+
+        /** Whether this access level widens a member (public / protected targets only). */
+        public boolean widens() {
+            return this == PUBLIC || this == PROTECTED;
+        }
     }
 
     /**
      * One AT entry.
      *
-     * @param access target access level
-     * @param owner  class internal name ({@code net/minecraft/world/entity/Entity})
-     * @param name   member name, empty for whole-class entries
-     * @param desc   JVM descriptor, empty for whole-class entries
-     * @param source original AT line, kept for attribution reports
+     * @param access      target access level
+     * @param owner       class internal name ({@code net/minecraft/world/entity/Entity})
+     * @param name        member name (may be {@code <init>}), empty for whole-class entries
+     * @param desc        JVM descriptor, empty for whole-class and field entries
+     * @param source      original AT line, kept for attribution reports
+     * @param removeFinal {@code -f} suffix present: clear {@code ACC_FINAL}
+     * @param addFinal    {@code +f} suffix present: set {@code ACC_FINAL}
      */
-    public record AtEntry(Access access, String owner, String name, String desc, String source) {
+    public record AtEntry(Access access, String owner, String name, String desc, String source,
+                          boolean removeFinal, boolean addFinal) {
         public AtEntry {
             Objects.requireNonNull(access, "access");
             Objects.requireNonNull(owner, "owner");
             owner = owner.replace('.', '/');
             name = name == null ? "" : name;
             desc = desc == null ? "" : desc;
+            source = source == null ? "" : source;
+        }
+
+        /** Backwards-compatible constructor without final-modifier flags. */
+        public AtEntry(Access access, String owner, String name, String desc, String source) {
+            this(access, owner, name, desc, source, false, false);
+        }
+
+        /** Whole-class entry (no member). */
+        public boolean isClassEntry() {
+            return name.isEmpty();
+        }
+
+        /** Method / constructor entry (JVM descriptor starts with {@code (}). */
+        public boolean isMethodEntry() {
+            return desc.startsWith("(");
         }
     }
 
@@ -84,6 +112,11 @@ public final class AccessTransformerBridge {
 
         public boolean ok() {
             return diagnostics.isEmpty();
+        }
+
+        /** Build the immutable access-change table for the accepted entries. */
+        public AccessChangeTable toChangeTable() {
+            return AccessChangeTable.fromParseResult(this);
         }
     }
 
@@ -110,28 +143,62 @@ public final class AccessTransformerBridge {
     }
 
     /**
-     * Parse one AT line: {@code <access> <owner> <member> <descriptor>} (descriptor optional).
+     * Parse one AT line: {@code <access[-f|+f]> <owner> [<member> [<descriptor>]]}.
+     * Method entries accept either the classic {@code name descriptor} form or the compact
+     * {@code name(descriptor)returnType} token used by Forge {@code accesstransformer.cfg} files.
      * Returns {@code null} when the line cannot be parsed.
      */
     public static AtEntry parseLine(String line) {
         if (line == null) {
             return null;
         }
-        String[] parts = line.trim().split("\\s+");
+        String source = line.trim();
+        int hash = source.indexOf('#');
+        String body = (hash >= 0 ? source.substring(0, hash) : source).trim();
+        if (body.isEmpty()) {
+            return null;
+        }
+        String[] parts = body.split("\\s+");
         if (parts.length < 2) {
             return null;
         }
-        Access access = parseAccess(parts[0]);
+        String modifier = parts[0];
+        boolean removeFinal = false;
+        boolean addFinal = false;
+        if (modifier.endsWith("-f")) {
+            removeFinal = true;
+            modifier = modifier.substring(0, modifier.length() - 2);
+        } else if (modifier.endsWith("+f")) {
+            addFinal = true;
+            modifier = modifier.substring(0, modifier.length() - 2);
+        }
+        Access access = parseAccess(modifier);
         if (access == null) {
             return null;
         }
         String owner = parts[1];
-        String name = parts.length >= 3 ? parts[2] : "";
-        String desc = parts.length >= 4 ? parts[3] : "";
         if (owner.isEmpty()) {
             return null;
         }
-        return new AtEntry(access, owner, name, desc, line.trim());
+        String name = "";
+        String desc = "";
+        if (parts.length >= 3) {
+            String member = parts[2];
+            int paren = member.indexOf('(');
+            if (paren >= 0) {
+                name = member.substring(0, paren);
+                desc = member.substring(paren);
+                if (name.isEmpty()) {
+                    return null;
+                }
+            } else {
+                name = member;
+                if (parts.length >= 4) {
+                    desc = parts[3];
+                }
+            }
+        }
+        return new AtEntry(access, owner, name, desc, source, removeFinal, addFinal);
     }
 
     private static Access parseAccess(String token) {

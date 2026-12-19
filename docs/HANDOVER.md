@@ -6,6 +6,8 @@
 > 本文档最初更新于 2026-12-15 20:05（Round 22 进行中），后续进展见 §10（客户端离屏）与 §11（2026-12-17 PDT 通用化）；记录现状、最近改动、未决问题、调试手段与踩坑，供后续开发者无缝接手。
 > **2026-12-18（Forge 块路线纠正 P1/P2）**：内核变换流水线升级为 `stage/priority/owner` 可归因原语（`dev.puzzle.kernel.TransformPipeline`、`TransformStage`、`TransformContext`），平台 SPI 薄层 `dev.puzzle.kernel.spi.PlatformAdapter`，边界门禁 `tools/check_boundaries.py` + `tools/kernel_gate.sh`（接入 `check.sh`），链接审计器 `dev.puzzle.diag.LinkageAuditMain`；详见 `docs/KERNEL_REWRITE.md §9` 与 `docs/adr/0001-kernel-invariants.md`。原有兼容层行为与批次 6 事项未改动。
 
+> **2026-12-19（P4 第二波：阶段 B/C/H + conformance 运行期）**：`platform-forge-family` 新增事件模型与分发语义（`EventBus` 优先级/取消/结果/反射注解、`DualBus` 阶段事件）、AT 统一访问变更表与 ACCESS 阶段 `AccessChangeTransformer`、`FamilyProfile`/`ForgeProfile`/`NeoForgeProfile` 配置档（opt-in 系统属性 `puzzle.platform.family.access` / `puzzle.platform.family.at.file` / `puzzle.platform.family.profiles`，默认全关）；`tools/conformance.py run` 在 Windows 解锁；自测 160/0、门禁 275 checks、默认/opt-in 服务端烟测 0 ERROR、conformance `run: pass`。详见 `docs/adr/0004-forge-family-dispatch-and-access.md` 与《重构落地报告》第五轮。
+
 ## 0. 一句话现状
 
 - **项目**：Minecraft Puzzle —— 从零实现的 Minecraft 1.21.1 独立模组加载器，原生承载 Fabric / Forge / NeoForge 与自有格式 **PulMod（`.PulMod`）**；**不修改模组文件**（mods 字节级只读，靠运行时 ASM/AT/AW/compat 适配）。

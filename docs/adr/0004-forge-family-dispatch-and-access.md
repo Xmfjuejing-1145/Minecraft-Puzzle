@@ -155,4 +155,4 @@ ADR-0003 交付了 `platform-forge-family` 骨架并列出阶段 A–H 迁移清
 | Tier B 真实 mod 矩阵 | 未完成 | 下载超时/多数无 1.21.1 Forge 渠道；本地 14 个仅清单 |
 | conformance 运行期 | **已解锁** | `run: pass`（服务端启动）；逐探针断言与 `--boot` 矩阵待做 |
 | PR #4 正文更新 / 维护者回复 | 待用户确认 | GitHub connector 交互确认表单未提交（沿用第四轮状态） |
-| fork push | 本轮未 push | 本地提交保留；第四轮已成功推送至 `origin/forge-compat-1.21.1` |
+| fork push | **已推送** | 提交 `d0a3048` 已推送至 `origin/forge-compat-1.21.1`（PR #4 自动更新 head） |

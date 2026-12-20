@@ -252,30 +252,33 @@ public final class EventFactory {
         });
     }
 
-    // ------------------------------------------------------------------ Forge bridge stubs
+    // ------------------------------------------------------------------ Forge bridge
 
     /**
-     * Shape stub: real Architectury attaches the consumer event to the Forge event bus. In this
-     * slice the bus bridge is not wired; the event is returned unchanged.
+     * Attaches the consumer event to the Forge {@code EVENT_BUS}: every received Forge event is
+     * posted to the bus; the event is returned unchanged. Delegates to
+     * {@link dev.architectury.event.forge.EventFactoryImpl}.
      */
     public static <T> Event<Consumer<T>> attachToForge(Event<Consumer<T>> event) {
-        return event;
+        return dev.architectury.event.forge.EventFactoryImpl.attachToForge(event);
     }
 
     /**
-     * Shape stub: real Architectury attaches the actor event to the Forge event bus. Returned
-     * unchanged here; bus bridge is a residual for a later slice.
+     * Attaches the actor event to the Forge {@code EVENT_BUS}: the actor posts the target Forge
+     * event to the bus and returns a pass result. Delegates to
+     * {@link dev.architectury.event.forge.EventFactoryImpl}.
      */
     public static <T> Event<EventActor<T>> attachToForgeEventActor(Event<EventActor<T>> event) {
-        return event;
+        return dev.architectury.event.forge.EventFactoryImpl.attachToForgeEventActor(event);
     }
 
     /**
-     * Shape stub: real Architectury attaches the cancellable actor event to the Forge event bus.
-     * Returned unchanged here; bus bridge is a residual for a later slice.
+     * Attaches the cancellable actor event to the Forge {@code EVENT_BUS}: the actor posts the
+     * target Forge event; a cancelled cancellable bus event reports an interrupt-false result.
+     * Delegates to {@link dev.architectury.event.forge.EventFactoryImpl}.
      */
     public static <T> Event<EventActor<T>> attachToForgeEventActorCancellable(Event<EventActor<T>> event) {
-        return event;
+        return dev.architectury.event.forge.EventFactoryImpl.attachToForgeEventActorCancellable(event);
     }
 
     /** Convenience list copy for aggregators that snapshot listeners. */

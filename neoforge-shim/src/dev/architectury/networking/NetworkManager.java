@@ -19,7 +19,10 @@
 package dev.architectury.networking;
 
 import dev.architectury.utils.Env;
+import io.netty.buffer.Unpooled;
+import net.minecraft.client.Minecraft;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -29,9 +32,11 @@ import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.neoforged.api.distmarker.Dist;
+import net.neoforged.neoforge.server.ServerLifecycleHooks;
 import net.minecraftforge.event.network.CustomPayloadEvent;
 import net.minecraftforge.network.ChannelBuilder;
 import net.minecraftforge.network.PacketDistributor;
@@ -122,6 +127,10 @@ public final class NetworkManager {
     private record BufferPayload(ResourceLocation id, FriendlyByteBuf buffer)
             implements CustomPacketPayload {
 
+        /** Shared payload type id for the raw-buffer channel (inbound codec key). */
+        static final ResourceLocation CHANNEL_TYPE_ID =
+                ResourceLocation.fromNamespaceAndPath("architectury", "buffer");
+
         private static final ConcurrentHashMap<ResourceLocation, Type<BufferPayload>> TYPES =
                 new ConcurrentHashMap<>();
 
@@ -129,6 +138,24 @@ public final class NetworkManager {
         public Type<BufferPayload> type() {
             return TYPES.computeIfAbsent(id, Type::new);
         }
+    }
+
+    /** Inbound stream codec for the raw-buffer channel: id + length-prefixed buffer bytes. */
+    private static final StreamCodec<RegistryFriendlyByteBuf, BufferPayload> BUFFER_CODEC =
+            StreamCodec.of(NetworkManager::encodeBuffer, NetworkManager::decodeBuffer);
+
+    private static void encodeBuffer(RegistryFriendlyByteBuf buf, BufferPayload payload) {
+        buf.writeResourceLocation(payload.id());
+        buf.writeInt(payload.buffer().readableBytes());
+        buf.writeBytes(payload.buffer());
+    }
+
+    private static BufferPayload decodeBuffer(RegistryFriendlyByteBuf buf) {
+        ResourceLocation id = buf.readResourceLocation();
+        int length = buf.readInt();
+        byte[] bytes = new byte[length];
+        buf.readBytes(bytes);
+        return new BufferPayload(id, new FriendlyByteBuf(Unpooled.wrappedBuffer(bytes)));
     }
 
     private static final Map<Side, Map<ResourceLocation, NetworkReceiver<RegistryFriendlyByteBuf>>> BUFFER_RECEIVERS =
@@ -141,6 +168,7 @@ public final class NetworkManager {
             ResourceLocation.fromNamespaceAndPath("architectury", "network");
     private static final Object CHANNEL_LOCK = new Object();
     private static final Set<ResourceLocation> BOUND_PAYLOAD_TYPES = ConcurrentHashMap.newKeySet();
+    private static final Set<ResourceLocation> BOUND_BUFFER_TYPES = ConcurrentHashMap.newKeySet();
     private static PayloadConnection<CustomPacketPayload> payloadConnection;
 
     // ------------------------------------------------------------ registration
@@ -154,6 +182,7 @@ public final class NetworkManager {
             return;
         }
         BUFFER_RECEIVERS.computeIfAbsent(side, k -> new ConcurrentHashMap<>()).put(id, receiver);
+        attachBufferInbound();
     }
 
     /** Register a typed payload receiver for the given side and payload type. */
@@ -204,6 +233,46 @@ public final class NetworkManager {
             flow.add(type, codec, (payload, context) -> dispatchPayload(payload, context, explicitReceiver));
             flow.build();
         }
+    }
+
+    /**
+     * Bind the raw-buffer inbound codec to the shared {@code architectury:network} channel. Registered
+     * once: the {@link BufferPayload#CHANNEL_TYPE_ID} entry carries the id + length-prefixed buffer
+     * and dispatches to the side's registered raw-buffer receiver.
+     */
+    private static void attachBufferInbound() {
+        if (!BOUND_BUFFER_TYPES.add(BufferPayload.CHANNEL_TYPE_ID)) {
+            return;
+        }
+        synchronized (CHANNEL_LOCK) {
+            PayloadConnection<CustomPacketPayload> connection = payloadConnection();
+            PayloadFlow<RegistryFriendlyByteBuf, CustomPacketPayload> clientFlow =
+                    connection.play().flow(PacketFlow.CLIENTBOUND);
+            clientFlow.add(new CustomPacketPayload.Type<>(BufferPayload.CHANNEL_TYPE_ID), BUFFER_CODEC,
+                    (payload, context) -> dispatchBuffer((BufferPayload) payload, context));
+            PayloadFlow<RegistryFriendlyByteBuf, CustomPacketPayload> serverFlow =
+                    connection.play().flow(PacketFlow.SERVERBOUND);
+            serverFlow.add(new CustomPacketPayload.Type<>(BufferPayload.CHANNEL_TYPE_ID), BUFFER_CODEC,
+                    (payload, context) -> dispatchBuffer((BufferPayload) payload, context));
+            clientFlow.build();
+            serverFlow.build();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void dispatchBuffer(BufferPayload payload, CustomPayloadEvent.Context context) {
+        Side side = context != null && context.isClientSide() ? Side.S2C : Side.C2S;
+        NetworkReceiver<RegistryFriendlyByteBuf> receiver = receiverFor(side, payload.id());
+        if (receiver == null) {
+            return;
+        }
+        ForgePacketContext packetContext = new ForgePacketContext(context);
+        FriendlyByteBuf source = payload.buffer();
+        byte[] bytes = new byte[source.readableBytes()];
+        source.readBytes(bytes);
+        RegistryFriendlyByteBuf buf = new RegistryFriendlyByteBuf(
+                Unpooled.wrappedBuffer(bytes), packetContext.registryAccess());
+        receiver.receive(buf, packetContext);
     }
 
     private static PayloadConnection<CustomPacketPayload> payloadConnection() {
@@ -264,9 +333,46 @@ public final class NetworkManager {
 
         @Override
         public RegistryAccess registryAccess() {
-            // The Forge payload context does not carry registry access in this shim (residual).
-            return RegistryAccess.EMPTY;
+            RegistryAccess live = liveRegistryAccess(context);
+            return live != null ? live : builtInRegistryAccess();
         }
+    }
+
+    /**
+     * Resolve the live registry access from the arrival context: the running server on the server
+     * side, the loaded client level on the client side. Returns {@code null} when no live game loop
+     * is booted (the headless self-test case).
+     */
+    private static RegistryAccess liveRegistryAccess(CustomPayloadEvent.Context context) {
+        if (context != null && context.isServerSide()) {
+            MinecraftServer server = ServerLifecycleHooks.getCurrentServer();
+            if (server != null) {
+                return server.registryAccess();
+            }
+        } else if (context != null && context.isClientSide()) {
+            Minecraft minecraft = Minecraft.getInstance();
+            if (minecraft != null && minecraft.level != null) {
+                return minecraft.level.registryAccess();
+            }
+        }
+        return null;
+    }
+
+    /** Cached fallback registry access over the built-in registries (no live game loop needed). */
+    private static volatile RegistryAccess builtInAccess;
+
+    private static RegistryAccess builtInRegistryAccess() {
+        RegistryAccess access = builtInAccess;
+        if (access == null) {
+            synchronized (NetworkManager.class) {
+                access = builtInAccess;
+                if (access == null) {
+                    access = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+                    builtInAccess = access;
+                }
+            }
+        }
+        return access;
     }
 
     // ------------------------------------------------------------ outbound dispatch
@@ -391,6 +497,19 @@ public final class NetworkManager {
     /** Probe/bridge hook: the raw-buffer receiver registered for a side and id, if any. */
     public static NetworkReceiver<RegistryFriendlyByteBuf> bufferReceiver(Side side, ResourceLocation id) {
         return receiverFor(side, id);
+    }
+
+    /** Probe/bridge hook: encode a raw buffer packet to the outbound wire buffer (self-test roundtrip). */
+    public static RegistryFriendlyByteBuf encodeBufferProbe(ResourceLocation id, FriendlyByteBuf buf) {
+        RegistryFriendlyByteBuf out =
+                new RegistryFriendlyByteBuf(Unpooled.buffer(), builtInRegistryAccess());
+        encodeBuffer(out, new BufferPayload(id, buf));
+        return out;
+    }
+
+    /** Probe/bridge hook: decode a wire buffer and dispatch to the receiver registered for the side. */
+    public static void dispatchBufferProbe(RegistryFriendlyByteBuf wire, CustomPayloadEvent.Context context) {
+        dispatchBuffer(decodeBuffer(wire), context);
     }
 
     /** Probe/bridge hook: the payload receiver registered for a side and type, if any. */

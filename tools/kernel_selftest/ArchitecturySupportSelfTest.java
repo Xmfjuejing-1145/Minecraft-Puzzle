@@ -35,6 +35,7 @@ import dev.architectury.event.events.common.CommandRegistrationEvent;
 import dev.architectury.event.events.common.EntityEvent;
 import dev.architectury.event.events.common.ExplosionEvent;
 import dev.architectury.event.events.common.InteractionEvent;
+import dev.architectury.event.events.common.LightningEvent;
 import dev.architectury.event.events.common.LifecycleEvent;
 import dev.architectury.event.events.common.LootEvent;
 import dev.architectury.event.events.common.PlayerEvent;
@@ -60,6 +61,7 @@ import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -70,6 +72,7 @@ import net.minecraft.world.InteractionResultHolder;
 import net.minecraft.world.item.Item;
 import net.neoforged.api.distmarker.Dist;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -311,7 +314,10 @@ public final class ArchitecturySupportSelfTest {
         ResourceLocation probeId = ResourceLocation.fromNamespaceAndPath("w2-2-probe", "probe_item");
         RegistrySupplier<Item> supplier = items.register(probeId, () -> new Item(new Item.Properties()));
 
-        check("supplier exposes a resolved value", supplier.get() != null);
+        // round15-A: a staged-but-not-landed entry must NOT fall back to the vanilla registry default
+        // (air for items); registrar.get(id) returns null until the family service lands the entry.
+        check("staged supplier does not resolve the vanilla air default before landing",
+                supplier.get() == null);
         check("entry is staged in the family service",
                 ForgeRegistryBridge.service().isStaged(
                         BuiltInRegistries.ITEM.key().location().toString(), probeId.toString()));
@@ -337,10 +343,10 @@ public final class ArchitecturySupportSelfTest {
         RegistrySupplier<Item> b = deferred.register("deferred_b", () -> new Item(new Item.Properties()));
         check("deferred register tracks two suppliers",
                 deferred.iterator().hasNext() && count(deferred) == 2);
-        check("deferred supplier resolves a staged value", a.get() != null && b.get() != null);
+        check("deferred staged suppliers stay unresolved before landing", a.get() == null && b.get() == null);
 
         check("registrar contains the staged entry", items.contains(probeId));
-        check("registrar recognizes the staged value", items.containsValue(supplier.get()));
+        check("staged supplier is not present until landing", !supplier.isPresent());
         check("registrar exposes entry ids", items.getIds() != null);
         check("registrar exposes the entry set", items.entrySet() != null);
         check("manager returns the same registrar for the key", manager.get(BuiltInRegistries.ITEM) == items);
@@ -372,6 +378,11 @@ public final class ArchitecturySupportSelfTest {
         verifyRound14ClientBridge();
         verifyRound14NetworkInbound();
         verifyRegistryLandingReplay();
+        verifyRound15CommonBridge();
+        verifyRound15ClientBridge();
+        verifyRound15EventFactory();
+        verifyRound15NetworkBuffer();
+        verifyRegistryItemLandingReplay();
 
         System.out.println("[architectury-support] " + passed + " passed, " + failed + " failed");
         if (failed > 0) {
@@ -836,9 +847,10 @@ public final class ArchitecturySupportSelfTest {
             check("re-subscribing does not duplicate the setup listener", setups.size() == 3);
             LifecycleEvent.SETUP.unregister(setupListener);
 
-            // Level lifecycle: reflective hook skips when the forge-shim lacks LevelEvent; manual publish works
-            check("LevelEvent classes are absent from the forge shim (hook skips safely)",
-                    !EventHandler.levelEventsPresent());
+            // Level lifecycle: the reflective hook now binds to the bundled LevelEvent Load/Unload/Save
+            // classes; manual publish still works through the Architectury invoker.
+            check("LevelEvent classes are present on the classpath (reflective hook subscribes)",
+                    EventHandler.levelEventsPresent());
             List<Object> levelLoads = new ArrayList<>();
             LifecycleEvent.ServerLevelState levelLoadListener = levelLoads::add;
             LifecycleEvent.SERVER_LEVEL_LOAD.register(levelLoadListener);
@@ -873,12 +885,14 @@ public final class ArchitecturySupportSelfTest {
 
         // Declared-only event shapes (no Forge bus source in the shim): manual invoker behaviour.
         try {
-            ChatEvent.RECEIVED.register((player, component) -> EventResult.interruptFalse());
+            ChatEvent.Received round14Received = (player, component) -> EventResult.interruptFalse();
+            ChatEvent.RECEIVED.register(round14Received);
             check("ChatEvent.RECEIVED invoker returns the listener result",
                     ChatEvent.RECEIVED.invoker()
                             .received(null, net.minecraft.network.chat.Component.literal("x")).isFalse());
             CommandPerformEvent perform = new CommandPerformEvent(null, null);
-            CommandPerformEvent.EVENT.register(event -> EventResult.interruptFalse());
+            EventActor<CommandPerformEvent> round14Command = event -> EventResult.interruptFalse();
+            CommandPerformEvent.EVENT.register(round14Command);
             check("CommandPerformEvent.EVENT actor result interrupts",
                     CommandPerformEvent.EVENT.invoker().act(perform).isFalse());
             perform.setThrowable(new IllegalStateException("probe"));
@@ -893,6 +907,9 @@ public final class ArchitecturySupportSelfTest {
             ChunkEvent.SAVE_DATA.unregister(chunkListener);
             check("ExplosionEvent/LightningEvent declare working invokers",
                     ExplosionEvent.PRE.invoker() != null && ExplosionEvent.DETONATE.invoker() != null);
+            // Detach the manual-probe listeners so they do not short-circuit the real bus bridge.
+            ChatEvent.RECEIVED.unregister(round14Received);
+            CommandPerformEvent.EVENT.unregister(round14Command);
         } catch (Throwable failure) {
             check("declared-event shape probe aborted: " + failure, false);
         }
@@ -1216,6 +1233,617 @@ public final class ArchitecturySupportSelfTest {
             service.setLandingHandler(original);
         } catch (Throwable failure) {
             check("registry landing replay probe aborted: " + failure, false);
+        }
+    }
+
+    // ============================ round15-A: common-event real bus forwarding ============================
+
+    private static void verifyRound15CommonBridge() {
+        System.out.println("  -- round15-A common-event bridge (real Forge events -> Architectury)");
+        try {
+            var bus = net.minecraftforge.common.MinecraftForge.EVENT_BUS;
+            var fakePlayer = allocateServerPlayer();
+            setEntityPosition(fakePlayer);
+            var fakePig = allocateInstance(net.minecraft.world.entity.animal.Pig.class);
+            setEntityPosition(fakePig);
+            net.minecraft.world.level.Level fakeLevel =
+                    allocateInstance(net.minecraft.server.level.ServerLevel.class);
+            var fakeExplosion = allocateInstance(net.minecraft.world.level.Explosion.class);
+            var fakeChunk = allocateInstance(net.minecraft.world.level.chunk.LevelChunk.class);
+            var fakeBolt = allocateInstance(net.minecraft.world.entity.LightningBolt.class);
+            var fakeItemEntity = allocateInstance(net.minecraft.world.entity.item.ItemEntity.class);
+            var fakeAdvancement = allocateInstance(net.minecraft.advancements.AdvancementHolder.class);
+            var stone = net.minecraft.world.level.block.Blocks.STONE.defaultBlockState();
+            var pos = net.minecraft.core.BlockPos.ZERO;
+            var stack = net.minecraft.world.item.ItemStack.EMPTY;
+            var tag = new net.minecraft.nbt.CompoundTag();
+            var hitResult = allocateInstance(net.minecraft.world.phys.EntityHitResult.class);
+            var from = ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION,
+                    ResourceLocation.parse("minecraft:overworld"));
+            var to = ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION,
+                    ResourceLocation.parse("minecraft:the_nether"));
+
+            // ChatEvent.DECORATE / RECEIVED
+            AtomicReference<net.minecraft.server.level.ServerPlayer> decoratePlayer = new AtomicReference<>();
+            AtomicReference<ChatEvent.ChatComponent> decorateComponent = new AtomicReference<>();
+            AtomicReference<net.minecraft.network.chat.Component> receivedComponent = new AtomicReference<>();
+            ChatEvent.Decorate decorateListener = (player, component) -> {
+                decoratePlayer.set(player);
+                decorateComponent.set(component);
+                component.set(net.minecraft.network.chat.Component.literal("rewritten"));
+            };
+            ChatEvent.Received receivedListener = (player, component) -> {
+                receivedComponent.set(component);
+                return EventResult.interruptFalse();
+            };
+            ChatEvent.DECORATE.register(decorateListener);
+            ChatEvent.RECEIVED.register(receivedListener);
+            var chatEvent = new net.minecraftforge.event.ServerChatEvent(fakePlayer,
+                    net.minecraft.network.chat.Component.literal("raw"),
+                    net.minecraft.network.chat.Component.literal("decor"));
+            bus.post(chatEvent);
+            check("ServerChatEvent DECORATE reaches ChatEvent.DECORATE with player + component",
+                    decoratePlayer.get() == fakePlayer && decorateComponent.get() != null
+                            && "rewritten".equals(decorateComponent.get().get().getString()));
+            check("ServerChatEvent RECEIVED interruptFalse cancels the Forge chat event",
+                    receivedComponent.get() != null && chatEvent.isCanceled());
+            ChatEvent.DECORATE.unregister(decorateListener);
+            ChatEvent.RECEIVED.unregister(receivedListener);
+
+            // CommandPerformEvent.EVENT
+            AtomicReference<CommandPerformEvent> commandSeen = new AtomicReference<>();
+            EventActor<CommandPerformEvent> commandListener = performEvent -> {
+                commandSeen.set(performEvent);
+                return EventResult.pass();
+            };
+            CommandPerformEvent.EVENT.register(commandListener);
+            bus.post(new net.minecraftforge.event.CommandEvent(null, null));
+            check("CommandEvent reaches CommandPerformEvent.EVENT actor", commandSeen.get() != null);
+            CommandPerformEvent.EVENT.unregister(commandListener);
+
+            // BlockEvent.FALLING_LAND
+            AtomicReference<Object[]> landSeen = new AtomicReference<>();
+            BlockEvent.FallingLand landListener = (level, p, state, landing, entity) ->
+                    landSeen.set(new Object[]{level, p, state, landing, entity});
+            BlockEvent.FALLING_LAND.register(landListener);
+            bus.post(new net.minecraftforge.event.level.BlockEvent.FallingBlockLandEvent(
+                    fakeLevel, pos, stone, stone, null));
+            check("FallingBlockLandEvent reaches BlockEvent.FALLING_LAND with level/pos/state/entity",
+                    landSeen.get() != null && landSeen.get()[0] == fakeLevel
+                            && landSeen.get()[1] == pos && landSeen.get()[2] == stone);
+            BlockEvent.FALLING_LAND.unregister(landListener);
+
+            // EntityEvent.LIVING_CHECK_SPAWN
+            AtomicReference<Object[]> spawnSeen = new AtomicReference<>();
+            EntityEvent.LivingCheckSpawn spawnListener = (entity, level, x, y, z, type, spawner) -> {
+                spawnSeen.set(new Object[]{entity, level, x, y, z, type, spawner});
+                return EventResult.pass();
+            };
+            EntityEvent.LIVING_CHECK_SPAWN.register(spawnListener);
+            bus.post(new net.minecraftforge.event.entity.living.FinalizeSpawnEvent(
+                    fakePig, fakeLevel, 1.0, 2.0, 3.0,
+                    net.minecraft.world.entity.MobSpawnType.NATURAL, null));
+            check("FinalizeSpawnEvent reaches LIVING_CHECK_SPAWN with entity/level/coords",
+                    spawnSeen.get() != null && spawnSeen.get()[0] == fakePig
+                            && spawnSeen.get()[1] == fakeLevel
+                            && Double.valueOf(1.0).equals(spawnSeen.get()[2]));
+            EntityEvent.LIVING_CHECK_SPAWN.unregister(spawnListener);
+
+            // EntityEvent.ADD
+            AtomicReference<Object[]> addSeen = new AtomicReference<>();
+            EntityEvent.Add addListener = (entity, level) -> {
+                addSeen.set(new Object[]{entity, level});
+                return EventResult.pass();
+            };
+            EntityEvent.ADD.register(addListener);
+            bus.post(new net.minecraftforge.event.entity.EntityJoinLevelEvent(fakePig, fakeLevel));
+            check("EntityJoinLevelEvent reaches EntityEvent.ADD with entity/level",
+                    addSeen.get() != null && addSeen.get()[0] == fakePig && addSeen.get()[1] == fakeLevel);
+            EntityEvent.ADD.unregister(addListener);
+
+            // EntityEvent.ENTER_SECTION
+            AtomicReference<Object[]> sectionSeen = new AtomicReference<>();
+            EntityEvent.EnterSection sectionListener = (entity, nx, ny, nz, ox, oy, oz) ->
+                    sectionSeen.set(new Object[]{entity, nx, ny, nz, ox, oy, oz});
+            EntityEvent.ENTER_SECTION.register(sectionListener);
+            bus.post(new net.minecraftforge.event.entity.EntityEnterSectionEvent(
+                    fakePig, 2, 3, 4, 1, 2, 3));
+            check("EntityEnterSectionEvent reaches ENTER_SECTION with entity + section coords",
+                    sectionSeen.get() != null && sectionSeen.get()[0] == fakePig
+                            && Integer.valueOf(2).equals(sectionSeen.get()[1])
+                            && Integer.valueOf(1).equals(sectionSeen.get()[4]));
+            EntityEvent.ENTER_SECTION.unregister(sectionListener);
+
+            // EntityEvent.ANIMAL_TAME
+            AtomicReference<Object[]> tameSeen = new AtomicReference<>();
+            EntityEvent.AnimalTame tameListener = (animal, player) -> {
+                tameSeen.set(new Object[]{animal, player});
+                return EventResult.pass();
+            };
+            EntityEvent.ANIMAL_TAME.register(tameListener);
+            bus.post(new net.minecraftforge.event.entity.living.AnimalTameEvent(
+                    (net.minecraft.world.entity.animal.Animal) fakePig, fakePlayer));
+            check("AnimalTameEvent reaches ANIMAL_TAME with animal + tamer",
+                    tameSeen.get() != null && tameSeen.get()[0] == fakePig
+                            && tameSeen.get()[1] == fakePlayer);
+            EntityEvent.ANIMAL_TAME.unregister(tameListener);
+
+            // InteractionEvent.FARMLAND_TRAMPLE
+            AtomicReference<Object[]> trampleSeen = new AtomicReference<>();
+            InteractionEvent.FarmlandTrample trampleListener = (level, p, state, fall, entity) -> {
+                trampleSeen.set(new Object[]{level, p, state, fall, entity});
+                return EventResult.pass();
+            };
+            InteractionEvent.FARMLAND_TRAMPLE.register(trampleListener);
+            bus.post(new net.minecraftforge.event.level.BlockEvent.FarmlandTrampleEvent(
+                    fakeLevel, pos, stone, 1.5f, fakePig));
+            check("FarmlandTrampleEvent reaches FARMLAND_TRAMPLE with level/pos/state/fall/entity",
+                    trampleSeen.get() != null && trampleSeen.get()[0] == fakeLevel
+                            && Float.valueOf(1.5f).equals(trampleSeen.get()[3])
+                            && trampleSeen.get()[4] == fakePig);
+            InteractionEvent.FARMLAND_TRAMPLE.unregister(trampleListener);
+
+            // ExplosionEvent.PRE / DETONATE
+            AtomicReference<Object[]> preSeen = new AtomicReference<>();
+            ExplosionEvent.Pre preListener = (level, explosion) -> {
+                preSeen.set(new Object[]{level, explosion});
+                return EventResult.pass();
+            };
+            ExplosionEvent.PRE.register(preListener);
+            var preEvent = new net.minecraftforge.event.level.ExplosionEvent.Start(fakeLevel, fakeExplosion);
+            bus.post(preEvent);
+            check("ExplosionEvent.Start reaches ExplosionEvent.PRE with level/explosion",
+                    preSeen.get() != null && preSeen.get()[0] == fakeLevel
+                            && preSeen.get()[1] == fakeExplosion);
+            ExplosionEvent.PRE.unregister(preListener);
+
+            AtomicReference<Object[]> detonateSeen = new AtomicReference<>();
+            ExplosionEvent.Detonate detonateListener = (level, explosion, entities) ->
+                    detonateSeen.set(new Object[]{level, explosion, entities});
+            ExplosionEvent.DETONATE.register(detonateListener);
+            bus.post(new net.minecraftforge.event.level.ExplosionEvent.Detonate(
+                    fakeLevel, fakeExplosion, List.of(fakePig)));
+            check("ExplosionEvent.Detonate reaches DETONATE with level/explosion/entities",
+                    detonateSeen.get() != null && detonateSeen.get()[0] == fakeLevel
+                            && List.of(fakePig).equals(detonateSeen.get()[2]));
+            ExplosionEvent.DETONATE.unregister(detonateListener);
+
+            // ChunkEvent.SAVE_DATA / LOAD_DATA
+            AtomicReference<Object[]> saveSeen = new AtomicReference<>();
+            ChunkEvent.SaveData saveListener = (chunk, level, data) ->
+                    saveSeen.set(new Object[]{chunk, level, data});
+            ChunkEvent.SAVE_DATA.register(saveListener);
+            bus.post(new net.minecraftforge.event.level.ChunkDataEvent.Save(fakeChunk, fakeLevel, tag));
+            check("ChunkDataEvent.Save reaches ChunkEvent.SAVE_DATA with chunk/level/tag",
+                    saveSeen.get() != null && saveSeen.get()[0] == fakeChunk
+                            && saveSeen.get()[1] == fakeLevel && saveSeen.get()[2] == tag);
+            ChunkEvent.SAVE_DATA.unregister(saveListener);
+
+            AtomicReference<Object[]> loadSeen = new AtomicReference<>();
+            ChunkEvent.LoadData loadListener = (chunk, level, data) ->
+                    loadSeen.set(new Object[]{chunk, level, data});
+            ChunkEvent.LOAD_DATA.register(loadListener);
+            bus.post(new net.minecraftforge.event.level.ChunkDataEvent.Load(fakeChunk, fakeLevel, tag));
+            check("ChunkDataEvent.Load reaches ChunkEvent.LOAD_DATA with chunk/level/tag",
+                    loadSeen.get() != null && loadSeen.get()[0] == fakeChunk
+                            && loadSeen.get()[1] == fakeLevel);
+            ChunkEvent.LOAD_DATA.unregister(loadListener);
+
+            // LightningEvent.STRIKE
+            AtomicReference<Object[]> strikeSeen = new AtomicReference<>();
+            LightningEvent.Strike strikeListener = (bolt, level, strikePos, entities) ->
+                    strikeSeen.set(new Object[]{bolt, level, strikePos, entities});
+            LightningEvent.STRIKE.register(strikeListener);
+            bus.post(new net.minecraftforge.event.entity.EntityStruckByLightningEvent(
+                    fakePig, fakeBolt, fakeLevel, net.minecraft.world.phys.Vec3.ZERO, List.of(fakePig)));
+            check("EntityStruckByLightningEvent reaches LightningEvent.STRIKE with bolt/level/pos/entities",
+                    strikeSeen.get() != null && strikeSeen.get()[0] == fakeBolt
+                            && strikeSeen.get()[1] == fakeLevel
+                            && strikeSeen.get()[2] == net.minecraft.world.phys.Vec3.ZERO);
+            LightningEvent.STRIKE.unregister(strikeListener);
+
+            // PlayerEvent.PLAYER_RESPAWN
+            AtomicReference<Object[]> respawnSeen = new AtomicReference<>();
+            PlayerEvent.PlayerRespawn respawnListener = (newPlayer, conqueredEnd, reason) ->
+                    respawnSeen.set(new Object[]{newPlayer, conqueredEnd, reason});
+            PlayerEvent.PLAYER_RESPAWN.register(respawnListener);
+            bus.post(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerRespawnEvent(
+                    fakePlayer, false, net.minecraft.world.entity.Entity.RemovalReason.DISCARDED));
+            check("PlayerRespawnEvent reaches PLAYER_RESPAWN with player/flag/reason",
+                    respawnSeen.get() != null && respawnSeen.get()[0] == fakePlayer
+                            && net.minecraft.world.entity.Entity.RemovalReason.DISCARDED
+                                    .equals(respawnSeen.get()[2]));
+            PlayerEvent.PLAYER_RESPAWN.unregister(respawnListener);
+
+            // PlayerEvent.PLAYER_ADVANCEMENT
+            AtomicReference<Object[]> advancementSeen = new AtomicReference<>();
+            PlayerEvent.PlayerAdvancement advancementListener = (player, holder) ->
+                    advancementSeen.set(new Object[]{player, holder});
+            PlayerEvent.PLAYER_ADVANCEMENT.register(advancementListener);
+            bus.post(new net.minecraftforge.event.entity.player.AdvancementEvent.AdvancementEarnEvent(
+                    fakePlayer, fakeAdvancement));
+            check("AdvancementEarnEvent reaches PLAYER_ADVANCEMENT with player/holder",
+                    advancementSeen.get() != null && advancementSeen.get()[0] == fakePlayer
+                            && advancementSeen.get()[1] == fakeAdvancement);
+            PlayerEvent.PLAYER_ADVANCEMENT.unregister(advancementListener);
+
+            // PlayerEvent.PLAYER_CLONE
+            var oldPlayer = allocateServerPlayer();
+            AtomicReference<Object[]> cloneSeen = new AtomicReference<>();
+            PlayerEvent.PlayerClone cloneListener = (oldP, newP, wonGame) ->
+                    cloneSeen.set(new Object[]{oldP, newP, wonGame});
+            PlayerEvent.PLAYER_CLONE.register(cloneListener);
+            bus.post(new net.minecraftforge.event.entity.player.PlayerEvent.Clone(oldPlayer, fakePlayer, false));
+            check("Clone reaches PLAYER_CLONE with old/new/wonGame",
+                    cloneSeen.get() != null && cloneSeen.get()[0] == oldPlayer
+                            && cloneSeen.get()[1] == fakePlayer);
+            PlayerEvent.PLAYER_CLONE.unregister(cloneListener);
+
+            // PlayerEvent.CRAFT_ITEM
+            AtomicReference<Object[]> craftSeen = new AtomicReference<>();
+            PlayerEvent.CraftItem craftListener = (player, crafted, matrix) ->
+                    craftSeen.set(new Object[]{player, crafted, matrix});
+            PlayerEvent.CRAFT_ITEM.register(craftListener);
+            bus.post(new net.minecraftforge.event.entity.player.PlayerEvent.ItemCraftedEvent(
+                    fakePlayer, stack, null));
+            check("ItemCraftedEvent reaches CRAFT_ITEM with player/stack",
+                    craftSeen.get() != null && craftSeen.get()[0] == fakePlayer
+                            && craftSeen.get()[1] == stack);
+            PlayerEvent.CRAFT_ITEM.unregister(craftListener);
+
+            // PlayerEvent.SMELT_ITEM
+            AtomicReference<Object[]> smeltSeen = new AtomicReference<>();
+            PlayerEvent.SmeltItem smeltListener = (player, smelted) ->
+                    smeltSeen.set(new Object[]{player, smelted});
+            PlayerEvent.SMELT_ITEM.register(smeltListener);
+            bus.post(new net.minecraftforge.event.entity.player.PlayerEvent.ItemSmeltedEvent(
+                    fakePlayer, stack));
+            check("ItemSmeltedEvent reaches SMELT_ITEM with player/stack",
+                    smeltSeen.get() != null && smeltSeen.get()[0] == fakePlayer
+                            && smeltSeen.get()[1] == stack);
+            PlayerEvent.SMELT_ITEM.unregister(smeltListener);
+
+            // PlayerEvent.PICKUP_ITEM_PRE
+            AtomicReference<Object[]> pickupPreSeen = new AtomicReference<>();
+            PlayerEvent.PickupItemPredicate pickupPreListener = (player, entity, itemStack) -> {
+                pickupPreSeen.set(new Object[]{player, entity, itemStack});
+                return EventResult.interruptFalse();
+            };
+            PlayerEvent.PICKUP_ITEM_PRE.register(pickupPreListener);
+            var pickupPreEvent = new net.minecraftforge.event.entity.player.ItemEntityPickupEvent.Pre(
+                    fakePlayer, fakeItemEntity, stack);
+            bus.post(pickupPreEvent);
+            check("ItemEntityPickupEvent.Pre reaches PICKUP_ITEM_PRE and interruptFalse cancels",
+                    pickupPreSeen.get() != null && pickupPreSeen.get()[1] == fakeItemEntity
+                            && pickupPreEvent.isCanceled());
+            PlayerEvent.PICKUP_ITEM_PRE.unregister(pickupPreListener);
+
+            // PlayerEvent.PICKUP_ITEM_POST
+            AtomicReference<Object[]> pickupPostSeen = new AtomicReference<>();
+            PlayerEvent.PickupItem pickupPostListener = (player, entity, itemStack) ->
+                    pickupPostSeen.set(new Object[]{player, entity, itemStack});
+            PlayerEvent.PICKUP_ITEM_POST.register(pickupPostListener);
+            bus.post(new net.minecraftforge.event.entity.player.ItemEntityPickupEvent.Post(
+                    fakePlayer, fakeItemEntity, stack));
+            check("ItemEntityPickupEvent.Post reaches PICKUP_ITEM_POST with player/entity/stack",
+                    pickupPostSeen.get() != null && pickupPostSeen.get()[1] == fakeItemEntity);
+            PlayerEvent.PICKUP_ITEM_POST.unregister(pickupPostListener);
+
+            // PlayerEvent.CHANGE_DIMENSION
+            AtomicReference<Object[]> dimSeen = new AtomicReference<>();
+            PlayerEvent.ChangeDimension dimListener = (player, oldLevel, newLevel) ->
+                    dimSeen.set(new Object[]{player, oldLevel, newLevel});
+            PlayerEvent.CHANGE_DIMENSION.register(dimListener);
+            bus.post(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent(
+                    fakePlayer, from, to));
+            check("PlayerChangedDimensionEvent reaches CHANGE_DIMENSION with player/old/new keys",
+                    dimSeen.get() != null && dimSeen.get()[0] == fakePlayer
+                            && dimSeen.get()[1] == from && dimSeen.get()[2] == to);
+            PlayerEvent.CHANGE_DIMENSION.unregister(dimListener);
+
+            // PlayerEvent.DROP_ITEM
+            AtomicReference<Object[]> dropSeen = new AtomicReference<>();
+            PlayerEvent.DropItem dropListener = (player, entity) -> {
+                dropSeen.set(new Object[]{player, entity});
+                return EventResult.interruptFalse();
+            };
+            PlayerEvent.DROP_ITEM.register(dropListener);
+            var dropEvent = new net.minecraftforge.event.entity.player.ItemTossEvent(fakePlayer, fakeItemEntity);
+            bus.post(dropEvent);
+            check("ItemTossEvent reaches DROP_ITEM and interruptFalse cancels",
+                    dropSeen.get() != null && dropSeen.get()[1] == fakeItemEntity
+                            && dropEvent.isCanceled());
+            PlayerEvent.DROP_ITEM.unregister(dropListener);
+
+            // PlayerEvent.OPEN_MENU / CLOSE_MENU
+            AtomicReference<Object[]> openSeen = new AtomicReference<>();
+            PlayerEvent.OpenMenu openListener = (player, menu) -> openSeen.set(new Object[]{player, menu});
+            PlayerEvent.OPEN_MENU.register(openListener);
+            bus.post(new net.minecraftforge.event.entity.player.PlayerContainerEvent.Open(fakePlayer, null));
+            check("PlayerContainerEvent.Open reaches OPEN_MENU with player/menu",
+                    openSeen.get() != null && openSeen.get()[0] == fakePlayer
+                            && openSeen.get()[1] == null);
+            PlayerEvent.OPEN_MENU.unregister(openListener);
+
+            AtomicReference<Object[]> closeSeen = new AtomicReference<>();
+            PlayerEvent.CloseMenu closeListener = (player, menu) ->
+                    closeSeen.set(new Object[]{player, menu});
+            PlayerEvent.CLOSE_MENU.register(closeListener);
+            bus.post(new net.minecraftforge.event.entity.player.PlayerContainerEvent.Close(fakePlayer, null));
+            check("PlayerContainerEvent.Close reaches CLOSE_MENU with player/menu",
+                    closeSeen.get() != null && closeSeen.get()[0] == fakePlayer
+                            && closeSeen.get()[1] == null);
+            PlayerEvent.CLOSE_MENU.unregister(closeListener);
+
+            // PlayerEvent.FILL_BUCKET
+            AtomicReference<Object[]> fillSeen = new AtomicReference<>();
+            PlayerEvent.FillBucket fillListener = (player, level, bucket, target) -> {
+                fillSeen.set(new Object[]{player, level, bucket, target});
+                return CompoundEventResult.pass();
+            };
+            PlayerEvent.FILL_BUCKET.register(fillListener);
+            bus.post(new net.minecraftforge.event.entity.player.PlayerEvent.FillBucketEvent(
+                    fakePlayer, fakeLevel, stack, hitResult));
+            check("FillBucketEvent reaches FILL_BUCKET with player/level/stack/target",
+                    fillSeen.get() != null && fillSeen.get()[0] == fakePlayer
+                            && fillSeen.get()[1] == fakeLevel && fillSeen.get()[3] == hitResult);
+            PlayerEvent.FILL_BUCKET.unregister(fillListener);
+
+            // PlayerEvent.ATTACK_ENTITY
+            AtomicReference<Object[]> attackSeen = new AtomicReference<>();
+            PlayerEvent.AttackEntity attackListener = (player, level, target, hand, result) -> {
+                attackSeen.set(new Object[]{player, level, target, hand, result});
+                return EventResult.interruptFalse();
+            };
+            PlayerEvent.ATTACK_ENTITY.register(attackListener);
+            var attackEvent = new net.minecraftforge.event.entity.player.PlayerEvent.AttackEntityEvent(
+                    fakePlayer, fakePig, net.minecraft.world.InteractionHand.MAIN_HAND, hitResult);
+            bus.post(attackEvent);
+            check("AttackEntityEvent reaches ATTACK_ENTITY and interruptFalse cancels",
+                    attackSeen.get() != null && attackSeen.get()[2] == fakePig
+                            && attackSeen.get()[4] == hitResult && attackEvent.isCanceled());
+            PlayerEvent.ATTACK_ENTITY.unregister(attackListener);
+        } catch (Throwable failure) {
+            check("round15 common bridge probe aborted: " + failure, false);
+        }
+    }
+
+    // ============================ round15-A: client-event real bus forwarding ============================
+
+    private static void verifyRound15ClientBridge() {
+        System.out.println("  -- round15-A client-event bridge (real Forge client events -> Architectury)");
+        try {
+            var bus = net.minecraftforge.common.MinecraftForge.EVENT_BUS;
+            net.minecraft.client.multiplayer.ClientLevel fakeClientLevel =
+                    allocateInstance(net.minecraft.client.multiplayer.ClientLevel.class);
+
+            // CLIENT_STARTED / CLIENT_STOPPING
+            AtomicInteger started = new AtomicInteger();
+            AtomicInteger stopping = new AtomicInteger();
+            ClientLifecycleEvent.ClientState startedListener = minecraft -> started.incrementAndGet();
+            ClientLifecycleEvent.ClientState stoppingListener = minecraft -> stopping.incrementAndGet();
+            ClientLifecycleEvent.CLIENT_STARTED.register(startedListener);
+            ClientLifecycleEvent.CLIENT_STOPPING.register(stoppingListener);
+            bus.post(new net.minecraftforge.client.event.ClientStartedEvent());
+            bus.post(new net.minecraftforge.client.event.ClientStoppingEvent());
+            check("ClientStartedEvent/ClientStoppingEvent reach CLIENT_STARTED/CLIENT_STOPPING",
+                    started.get() == 1 && stopping.get() == 1);
+            ClientLifecycleEvent.CLIENT_STARTED.unregister(startedListener);
+            ClientLifecycleEvent.CLIENT_STOPPING.unregister(stoppingListener);
+
+            // CLIENT_LEVEL_LOAD
+            AtomicReference<net.minecraft.client.multiplayer.ClientLevel> levelLoad = new AtomicReference<>();
+            ClientLifecycleEvent.ClientLevelState levelLoadListener = level -> levelLoad.set(level);
+            ClientLifecycleEvent.CLIENT_LEVEL_LOAD.register(levelLoadListener);
+            bus.post(new net.minecraftforge.event.level.LevelEvent.Load(fakeClientLevel));
+            check("LevelEvent.Load(ClientLevel) reaches CLIENT_LEVEL_LOAD",
+                    levelLoad.get() == fakeClientLevel);
+            ClientLifecycleEvent.CLIENT_LEVEL_LOAD.unregister(levelLoadListener);
+
+            // DEBUG_TEXT_LEFT / RIGHT
+            List<String> left = new ArrayList<>(List.of("left-a"));
+            List<String> right = new ArrayList<>(List.of("right-a"));
+            List<String> leftOut = new ArrayList<>();
+            List<String> rightOut = new ArrayList<>();
+            ClientGuiEvent.DebugText leftListener = leftOut::addAll;
+            ClientGuiEvent.DebugText rightListener = rightOut::addAll;
+            ClientGuiEvent.DEBUG_TEXT_LEFT.register(leftListener);
+            ClientGuiEvent.DEBUG_TEXT_RIGHT.register(rightListener);
+            bus.post(new net.minecraftforge.client.event.CustomizeGuiOverlayEvent.DebugText(
+                    null, null, 1f, left, right));
+            check("DebugText reaches DEBUG_TEXT_LEFT/RIGHT with the text lists",
+                    leftOut.equals(left) && rightOut.equals(right));
+            ClientGuiEvent.DEBUG_TEXT_LEFT.unregister(leftListener);
+            ClientGuiEvent.DEBUG_TEXT_RIGHT.unregister(rightListener);
+
+            // RENDER_CONTAINER_BACKGROUND / FOREGROUND
+            AtomicInteger background = new AtomicInteger();
+            AtomicInteger foreground = new AtomicInteger();
+            ClientGuiEvent.ContainerScreenRenderBackground backgroundListener =
+                    (screen, graphics, mx, my, tick) -> background.incrementAndGet();
+            ClientGuiEvent.ContainerScreenRenderForeground foregroundListener =
+                    (screen, graphics, mx, my, tick) -> foreground.incrementAndGet();
+            ClientGuiEvent.RENDER_CONTAINER_BACKGROUND.register(backgroundListener);
+            ClientGuiEvent.RENDER_CONTAINER_FOREGROUND.register(foregroundListener);
+            bus.post(new net.minecraftforge.client.event.ContainerScreenEvent.Render.Background(
+                    null, null, 1, 2, 0.5f));
+            bus.post(new net.minecraftforge.client.event.ContainerScreenEvent.Render.Foreground(
+                    null, null, 3, 4, 0.5f));
+            check("ContainerScreenEvent.Render.Background/Foreground reach RENDER_CONTAINER_BACKGROUND/FOREGROUND",
+                    background.get() == 1 && foreground.get() == 1);
+            ClientGuiEvent.RENDER_CONTAINER_BACKGROUND.unregister(backgroundListener);
+            ClientGuiEvent.RENDER_CONTAINER_FOREGROUND.unregister(foregroundListener);
+
+            // CLIENT_LEVEL_PRE / POST
+            AtomicReference<net.minecraft.client.multiplayer.ClientLevel> levelPre = new AtomicReference<>();
+            AtomicReference<net.minecraft.client.multiplayer.ClientLevel> levelPost = new AtomicReference<>();
+            ClientTickEvent.ClientLevel preListener = level -> levelPre.set(level);
+            ClientTickEvent.ClientLevel postListener = level -> levelPost.set(level);
+            ClientTickEvent.CLIENT_LEVEL_PRE.register(preListener);
+            ClientTickEvent.CLIENT_LEVEL_POST.register(postListener);
+            bus.post(new net.minecraftforge.event.TickEvent.LevelTickEvent.Pre(
+                    net.minecraftforge.fml.LogicalSide.CLIENT, fakeClientLevel, () -> true));
+            bus.post(new net.minecraftforge.event.TickEvent.LevelTickEvent.Post(
+                    net.minecraftforge.fml.LogicalSide.CLIENT, fakeClientLevel, () -> true));
+            check("LevelTickEvent.Pre/Post(ClientLevel) reach CLIENT_LEVEL_PRE/POST",
+                    levelPre.get() == fakeClientLevel && levelPost.get() == fakeClientLevel);
+            ClientTickEvent.CLIENT_LEVEL_PRE.unregister(preListener);
+            ClientTickEvent.CLIENT_LEVEL_POST.unregister(postListener);
+        } catch (Throwable failure) {
+            check("round15 client bridge probe aborted: " + failure, false);
+        }
+    }
+
+    // ============================ round15-A: EventFactory.attachToForge* ============================
+
+    private static void verifyRound15EventFactory() {
+        System.out.println("  -- round15-A EventFactory.attachToForge* bus forwarding");
+        try {
+            var bus = net.minecraftforge.common.MinecraftForge.EVENT_BUS;
+            var fakePlayer = allocateServerPlayer();
+
+            Event<java.util.function.Consumer<net.minecraftforge.event.ServerChatEvent>> consumerEvent =
+                    EventFactory.createConsumerLoop(net.minecraftforge.event.ServerChatEvent.class);
+            EventFactory.attachToForge(consumerEvent);
+            AtomicReference<net.minecraftforge.event.ServerChatEvent> busConsumer = new AtomicReference<>();
+            bus.addListener(net.minecraftforge.eventbus.api.EventPriority.NORMAL, false,
+                    net.minecraftforge.event.ServerChatEvent.class, busConsumer::set);
+            var chatProbe = new net.minecraftforge.event.ServerChatEvent(fakePlayer,
+                    net.minecraft.network.chat.Component.literal("a"),
+                    net.minecraft.network.chat.Component.literal("b"));
+            consumerEvent.invoker().accept(chatProbe);
+            check("attachToForge consumer posts the Forge event to the bus", busConsumer.get() == chatProbe);
+
+            Event<EventActor<net.minecraftforge.event.ServerChatEvent>> actorEvent =
+                    EventFactory.createEventActorLoop(net.minecraftforge.event.ServerChatEvent.class);
+            EventFactory.attachToForgeEventActor(actorEvent);
+            AtomicReference<net.minecraftforge.event.ServerChatEvent> busActor = new AtomicReference<>();
+            bus.addListener(net.minecraftforge.eventbus.api.EventPriority.NORMAL, false,
+                    net.minecraftforge.event.ServerChatEvent.class, busActor::set);
+            var chatActorProbe = new net.minecraftforge.event.ServerChatEvent(fakePlayer,
+                    net.minecraft.network.chat.Component.literal("c"),
+                    net.minecraft.network.chat.Component.literal("d"));
+            EventResult actorResult = actorEvent.invoker().act(chatActorProbe);
+            check("attachToForgeEventActor posts to the bus and returns pass",
+                    busActor.get() == chatActorProbe && !actorResult.interruptsFurtherEvaluation());
+
+            Event<EventActor<net.minecraftforge.event.entity.living.AnimalTameEvent>> cancelableEvent =
+                    EventFactory.createEventActorLoop(
+                            net.minecraftforge.event.entity.living.AnimalTameEvent.class);
+            EventFactory.attachToForgeEventActorCancellable(cancelableEvent);
+            var tameProbe = new net.minecraftforge.event.entity.living.AnimalTameEvent(
+                    allocateInstance(net.minecraft.world.entity.animal.Pig.class), fakePlayer);
+            tameProbe.setCanceled(true);
+            EventResult cancelableResult = cancelableEvent.invoker().act(tameProbe);
+            check("attachToForgeEventActorCancellable reports a cancelled cancellable event as interruptFalse",
+                    cancelableResult.isFalse());
+        } catch (Throwable failure) {
+            check("round15 EventFactory probe aborted: " + failure, false);
+        }
+    }
+
+    // ============================ round15-A: raw-buffer inbound codec + registry access ============================
+
+    private static void verifyRound15NetworkBuffer() {
+        System.out.println("  -- round15-A raw-buffer inbound codec + registry access");
+        try {
+            ResourceLocation bufferId = ResourceLocation.fromNamespaceAndPath("w2-2", "buffer_probe");
+            List<String> bufferSeen = new ArrayList<>();
+            AtomicReference<RegistryAccess> bufferAccess = new AtomicReference<>();
+            NetworkManager.registerReceiver(NetworkManager.Side.C2S, bufferId, (buf, context) -> {
+                bufferSeen.add(buf.readUtf());
+                bufferAccess.set(context.registryAccess());
+            });
+            check("buffer receiver registered for C2S id",
+                    NetworkManager.bufferReceiver(NetworkManager.Side.C2S, bufferId) != null);
+
+            FriendlyByteBuf source = new FriendlyByteBuf(Unpooled.buffer());
+            source.writeUtf("netty-hello");
+            RegistryFriendlyByteBuf wire = NetworkManager.encodeBufferProbe(bufferId, source);
+            NetworkManager.dispatchBufferProbe(wire, null);
+            check("raw-buffer codec roundtrips and reaches the C2S receiver",
+                    bufferSeen.equals(List.of("netty-hello")));
+            check("buffer receiver PacketContext exposes a non-null registry access",
+                    bufferAccess.get() != null);
+        } catch (Throwable failure) {
+            check("round15 network buffer probe aborted: " + failure, false);
+        }
+    }
+
+    // ============================ round15-A: item staged->landing intrusive-holder replay ============================
+
+    private static void verifyRegistryItemLandingReplay() {
+        System.out.println("  -- round15-A item staged->landing intrusive-holder replay");
+        try {
+            // The Item constructor grabs an intrusive holder from BuiltInRegistries.ITEM; the
+            // vanilla MappedRegistry only does so when unregisteredIntrusiveHolders is a map.
+            enableIntrusiveHolders(BuiltInRegistries.ITEM);
+
+            RegistrarManager manager = RegistrarManager.get("w2-2-probe");
+            Registrar<Item> items = manager.get(BuiltInRegistries.ITEM);
+            ResourceLocation itemId =
+                    ResourceLocation.fromNamespaceAndPath("w2-2-probe", "probe_item_round15");
+            RegistrySupplier<Item> itemSupplier =
+                    items.register(itemId, () -> new Item(new Item.Properties()));
+            String itemKey = BuiltInRegistries.ITEM.key().location().toString();
+            check("item entry is staged but not landed",
+                    ForgeRegistryBridge.service().isStaged(itemKey, itemId.toString()));
+            check("staged item supplier does not resolve the air default before landing",
+                    itemSupplier.get() == null);
+
+            List<Item> itemListeners = new ArrayList<>();
+            itemSupplier.listen(itemListeners::add);
+            check("pre-landing item listener stays pending", itemListeners.isEmpty());
+
+            RegistryService<Object> service = ForgeRegistryBridge.service();
+            int landed = service.land(itemKey);
+            check("service.land lands the staged item entry",
+                    landed >= 1 && service.isLanded(itemKey, itemId.toString()));
+            check("pending item listener replays the landed item",
+                    itemListeners.size() == 1 && itemListeners.get(0) == itemSupplier.get()
+                            && itemListeners.get(0)
+                                    == service.value(itemKey, itemId.toString()).orElse(null));
+
+            List<Item> late = new ArrayList<>();
+            items.listen(itemId, late::add);
+            check("late item listener fires immediately with the landed value",
+                    late.size() == 1 && late.get(0) == itemListeners.get(0));
+        } catch (Throwable failure) {
+            check("item landing replay probe aborted: " + failure, false);
+        }
+    }
+
+    /**
+     * Re-enable intrusive-holder capture on a vanilla MappedRegistry using the registry's own
+     * fields (vanilla mechanism, not a shim fake): the built-in registries freeze after bootstrap,
+     * which nulls the holder map and trips {@code validateWrite()}; this restores the pre-freeze
+     * state for the probe registry so an {@code Item} constructor can grab its holder.
+     */
+    private static void enableIntrusiveHolders(net.minecraft.core.Registry<?> registry) throws Exception {
+        Field holderField = null;
+        Field frozenField = null;
+        for (Class<?> type = registry.getClass(); type != null; type = type.getSuperclass()) {
+            try {
+                holderField = type.getDeclaredField("unregisteredIntrusiveHolders");
+            } catch (NoSuchFieldException ignored) {
+                // walk up to the MappedRegistry declaration
+            }
+            try {
+                frozenField = type.getDeclaredField("frozen");
+            } catch (NoSuchFieldException ignored) {
+                // walk up
+            }
+        }
+        if (holderField == null) {
+            throw new NoSuchFieldException("unregisteredIntrusiveHolders");
+        }
+        holderField.setAccessible(true);
+        if (!(holderField.get(registry) instanceof java.util.Map)) {
+            holderField.set(registry, new java.util.LinkedHashMap<>());
+        }
+        if (frozenField != null) {
+            frozenField.setAccessible(true);
+            frozenField.setBoolean(registry, false);
         }
     }
 }

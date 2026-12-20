@@ -19,10 +19,15 @@
 package dev.architectury.event;
 
 import dev.architectury.event.events.common.BlockEvent;
+import dev.architectury.event.events.common.ChunkEvent;
+import dev.architectury.event.events.common.ChatEvent;
+import dev.architectury.event.events.common.CommandPerformEvent;
 import dev.architectury.event.events.common.CommandRegistrationEvent;
 import dev.architectury.event.events.common.EntityEvent;
+import dev.architectury.event.events.common.ExplosionEvent;
 import dev.architectury.event.events.common.InteractionEvent;
 import dev.architectury.event.events.common.LifecycleEvent;
+import dev.architectury.event.events.common.LightningEvent;
 import dev.architectury.event.events.common.LootEvent;
 import dev.architectury.event.events.common.PlayerEvent;
 import dev.architectury.event.events.common.TickEvent;
@@ -31,6 +36,7 @@ import dev.architectury.platform.Platform;
 import dev.architectury.utils.Env;
 import dev.architectury.utils.value.IntValue;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -38,16 +44,29 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.CommandEvent;
 import net.minecraftforge.event.LootTableLoadEvent;
 import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.ServerChatEvent;
 import net.minecraftforge.event.TickEvent.LevelTickEvent;
 import net.minecraftforge.event.TickEvent.PlayerTickEvent;
 import net.minecraftforge.event.TickEvent.ServerTickEvent;
+import net.minecraftforge.event.entity.EntityEnterSectionEvent;
+import net.minecraftforge.event.entity.EntityJoinLevelEvent;
+import net.minecraftforge.event.entity.EntityStruckByLightningEvent;
+import net.minecraftforge.event.entity.living.AnimalTameEvent;
+import net.minecraftforge.event.entity.living.FinalizeSpawnEvent;
 import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.living.LivingHurtEvent;
+import net.minecraftforge.event.entity.player.AdvancementEvent;
+import net.minecraftforge.event.entity.player.ItemEntityPickupEvent;
+import net.minecraftforge.event.entity.player.ItemTossEvent;
+import net.minecraftforge.event.entity.player.PlayerContainerEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.level.ChunkDataEvent;
+import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.event.server.ServerAboutToStartEvent;
 import net.minecraftforge.event.server.ServerStartedEvent;
 import net.minecraftforge.event.server.ServerStartingEvent;
@@ -374,6 +393,173 @@ public final class EventHandler {
             if (result.isPresent()) {
                 event.setCanceled(true);
                 event.setCancellationResult(result.asMinecraft());
+            }
+        });
+
+        // ---------------------------------------------------------------- chat
+        bus.addListener(EventPriority.NORMAL, false, ServerChatEvent.class, event -> {
+            ChatEvent.ChatComponent component = new ChatEvent.ChatComponent() {
+                @Override
+                public Component get() {
+                    return event.getComponent();
+                }
+
+                @Override
+                public void set(Component replacement) {
+                    event.setComponent(replacement);
+                }
+            };
+            ChatEvent.DECORATE.invoker().decorate((ServerPlayer) event.getPlayer(), component);
+            EventResult received = ChatEvent.RECEIVED.invoker()
+                    .received((ServerPlayer) event.getPlayer(), event.getComponent());
+            if (received != null && received.isFalse()) {
+                event.setCanceled(true);
+            }
+        });
+
+        // ---------------------------------------------------------------- command
+        bus.addListener(EventPriority.NORMAL, false, CommandEvent.class, event -> {
+            CommandPerformEvent performEvent =
+                    new CommandPerformEvent(event.getParseResults(), event.getException());
+            CommandPerformEvent.EVENT.invoker().act(performEvent);
+            event.setParseResults(performEvent.getResults());
+            event.setException(performEvent.getThrowable());
+        });
+
+        // ---------------------------------------------------------------- block
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.level.BlockEvent.FallingBlockLandEvent.class, event -> {
+            if (event.getLevel() instanceof Level level) {
+                BlockEvent.FALLING_LAND.invoker().onLand(level, event.getPos(), event.getState(),
+                        event.getLandingState(), event.getEntity());
+            }
+        });
+
+        // ---------------------------------------------------------------- entity
+        bus.addListener(EventPriority.NORMAL, false, FinalizeSpawnEvent.class, event -> {
+            EventResult result = EntityEvent.LIVING_CHECK_SPAWN.invoker()
+                    .canSpawn(event.getEntity(), event.getLevel(), event.getX(), event.getY(),
+                            event.getZ(), event.getSpawnType(), event.getSpawner());
+            if (result.isFalse()) {
+                event.setCanceled(true);
+            }
+        });
+        bus.addListener(EventPriority.NORMAL, false, EntityJoinLevelEvent.class, event -> {
+            EventResult result = EntityEvent.ADD.invoker().add(event.getEntity(), event.getLevel());
+            if (result.isFalse()) {
+                event.setCanceled(true);
+            }
+        });
+        bus.addListener(EventPriority.NORMAL, false, EntityEnterSectionEvent.class, event ->
+                EntityEvent.ENTER_SECTION.invoker().enterSection(event.getEntity(),
+                        event.getNewSectionX(), event.getNewSectionY(), event.getNewSectionZ(),
+                        event.getOldSectionX(), event.getOldSectionY(), event.getOldSectionZ()));
+        bus.addListener(EventPriority.NORMAL, false, AnimalTameEvent.class, event -> {
+            EventResult result = EntityEvent.ANIMAL_TAME.invoker().tame(event.getEntity(), event.getTamer());
+            if (result.isFalse()) {
+                event.setCanceled(true);
+            }
+        });
+
+        // ---------------------------------------------------------------- farmland
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.level.BlockEvent.FarmlandTrampleEvent.class, event -> {
+            if (event.getLevel() instanceof Level level) {
+                EventResult result = InteractionEvent.FARMLAND_TRAMPLE.invoker()
+                        .trample(level, event.getPos(), event.getState(),
+                                event.getFallDistance(), event.getEntity());
+                if (result.isFalse()) {
+                    event.setCanceled(true);
+                }
+            }
+        });
+
+        // ---------------------------------------------------------------- explosion
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.level.ExplosionEvent.Start.class, event -> {
+            EventResult result = ExplosionEvent.PRE.invoker().explode(event.getLevel(), event.getExplosion());
+            if (result.isFalse()) {
+                event.setCanceled(true);
+            }
+        });
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.level.ExplosionEvent.Detonate.class, event ->
+                ExplosionEvent.DETONATE.invoker().explode(event.getLevel(), event.getExplosion(),
+                        event.getAffectedEntities()));
+
+        // ---------------------------------------------------------------- chunk data
+        bus.addListener(EventPriority.NORMAL, false, ChunkDataEvent.Save.class, event -> {
+            if (event.getLevel() instanceof ServerLevel serverLevel) {
+                ChunkEvent.SAVE_DATA.invoker().save(event.getChunk(), serverLevel, event.getData());
+            }
+        });
+        bus.addListener(EventPriority.NORMAL, false, ChunkDataEvent.Load.class, event -> {
+            if (event.getLevel() instanceof ServerLevel serverLevel) {
+                ChunkEvent.LOAD_DATA.invoker().load(event.getChunk(), serverLevel, event.getData());
+            }
+        });
+
+        // ---------------------------------------------------------------- lightning
+        bus.addListener(EventPriority.NORMAL, false, EntityStruckByLightningEvent.class, event ->
+                LightningEvent.STRIKE.invoker().onStrike(event.getLightning(), event.getLevel(),
+                        event.getPos(), event.getAffectedEntities()));
+
+        // ---------------------------------------------------------------- player
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.entity.player.PlayerEvent.PlayerRespawnEvent.class, event ->
+                PlayerEvent.PLAYER_RESPAWN.invoker()
+                        .respawn((ServerPlayer) event.getEntity(), event.isConqueredEnd(),
+                                event.getRemovalReason()));
+        bus.addListener(EventPriority.NORMAL, false, AdvancementEvent.AdvancementEarnEvent.class, event ->
+                PlayerEvent.PLAYER_ADVANCEMENT.invoker()
+                        .award((ServerPlayer) event.getPlayer(), event.getAdvancement()));
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.entity.player.PlayerEvent.Clone.class, event ->
+                PlayerEvent.PLAYER_CLONE.invoker()
+                        .clone((ServerPlayer) event.getOldPlayer(), (ServerPlayer) event.getEntity(),
+                                event.getWasDeath()));
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.entity.player.PlayerEvent.ItemCraftedEvent.class, event ->
+                PlayerEvent.CRAFT_ITEM.invoker()
+                        .craft(event.getEntity(), event.getCrafting(), event.getCraftMatrix()));
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.entity.player.PlayerEvent.ItemSmeltedEvent.class, event ->
+                PlayerEvent.SMELT_ITEM.invoker().smelt(event.getEntity(), event.getSmelting()));
+        bus.addListener(EventPriority.NORMAL, false, ItemEntityPickupEvent.Pre.class, event -> {
+            EventResult result = PlayerEvent.PICKUP_ITEM_PRE.invoker()
+                    .canPickup(event.getPlayer(), event.getItemEntity(), event.getStack());
+            if (result.isFalse()) {
+                event.setCanceled(true);
+            }
+        });
+        bus.addListener(EventPriority.NORMAL, false, ItemEntityPickupEvent.Post.class, event ->
+                PlayerEvent.PICKUP_ITEM_POST.invoker()
+                        .pickup(event.getPlayer(), event.getItemEntity(), event.getStack()));
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.entity.player.PlayerEvent.PlayerChangedDimensionEvent.class, event ->
+                PlayerEvent.CHANGE_DIMENSION.invoker()
+                        .change((ServerPlayer) event.getEntity(), event.getFrom(), event.getTo()));
+        bus.addListener(EventPriority.NORMAL, false, ItemTossEvent.class, event -> {
+            EventResult result = PlayerEvent.DROP_ITEM.invoker().drop(event.getPlayer(), event.getEntity());
+            if (result.isFalse()) {
+                event.setCanceled(true);
+            }
+        });
+        bus.addListener(EventPriority.NORMAL, false, PlayerContainerEvent.Open.class, event ->
+                PlayerEvent.OPEN_MENU.invoker().open(event.getPlayer(), event.getContainerMenu()));
+        bus.addListener(EventPriority.NORMAL, false, PlayerContainerEvent.Close.class, event ->
+                PlayerEvent.CLOSE_MENU.invoker().close(event.getPlayer(), event.getContainerMenu()));
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.entity.player.PlayerEvent.FillBucketEvent.class, event ->
+                PlayerEvent.FILL_BUCKET.invoker()
+                        .fill(event.getEntity(), event.getLevel(), event.getStack(), event.getTarget()));
+        bus.addListener(EventPriority.NORMAL, false,
+                net.minecraftforge.event.entity.player.PlayerEvent.AttackEntityEvent.class, event -> {
+            EventResult result = PlayerEvent.ATTACK_ENTITY.invoker()
+                    .attack(event.getEntity(), event.getEntity().level(), event.getTarget(),
+                            event.getHand(), event.getHitResult());
+            if (result.isFalse()) {
+                event.setCanceled(true);
             }
         });
     }

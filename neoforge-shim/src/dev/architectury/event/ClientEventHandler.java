@@ -30,11 +30,16 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
+import net.minecraftforge.client.event.ClientStartedEvent;
+import net.minecraftforge.client.event.ClientStoppingEvent;
+import net.minecraftforge.client.event.ContainerScreenEvent;
+import net.minecraftforge.client.event.CustomizeGuiOverlayEvent;
 import net.minecraftforge.client.event.RenderGuiOverlayEvent;
 import net.minecraftforge.client.event.ScreenEvent;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.TickEvent.LevelTickEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.ModContainer;
@@ -223,6 +228,35 @@ public final class ClientEventHandler {
         bus.addListener(EventPriority.NORMAL, false, RenderGuiOverlayEvent.Post.class, event ->
                 ClientGuiEvent.RENDER_HUD.invoker().renderHud(event.getGuiGraphics(),
                         deltaTracker(event.getPartialTick())));
+
+        // ------------------------------------------------------------ client lifecycle
+        bus.addListener(EventPriority.NORMAL, false, ClientStartedEvent.class,
+                event -> ClientLifecycleEvent.CLIENT_STARTED.invoker()
+                        .stateChanged(Minecraft.getInstance()));
+        bus.addListener(EventPriority.NORMAL, false, ClientStoppingEvent.class,
+                event -> ClientLifecycleEvent.CLIENT_STOPPING.invoker()
+                        .stateChanged(Minecraft.getInstance()));
+        bus.addListener(EventPriority.NORMAL, false, LevelEvent.Load.class, event -> {
+            if (event.getLevel() instanceof ClientLevel clientLevel) {
+                ClientLifecycleEvent.CLIENT_LEVEL_LOAD.invoker().act(clientLevel);
+            }
+        });
+
+        // ------------------------------------------------------------ debug text
+        bus.addListener(EventPriority.NORMAL, false, CustomizeGuiOverlayEvent.DebugText.class, event -> {
+            ClientGuiEvent.DEBUG_TEXT_LEFT.invoker().gatherText(event.getLeftTexts());
+            ClientGuiEvent.DEBUG_TEXT_RIGHT.invoker().gatherText(event.getRightTexts());
+        });
+
+        // ------------------------------------------------------------ container screens
+        bus.addListener(EventPriority.NORMAL, false, ContainerScreenEvent.Render.Background.class,
+                event -> ClientGuiEvent.RENDER_CONTAINER_BACKGROUND.invoker()
+                        .render(event.getScreen(), event.getGuiGraphics(), event.getMouseX(),
+                                event.getMouseY(), event.getPartialTick()));
+        bus.addListener(EventPriority.NORMAL, false, ContainerScreenEvent.Render.Foreground.class,
+                event -> ClientGuiEvent.RENDER_CONTAINER_FOREGROUND.invoker()
+                        .render(event.getScreen(), event.getGuiGraphics(), event.getMouseX(),
+                                event.getMouseY(), event.getPartialTick()));
     }
 
     /** Adapts a vanilla partial-tick float to a {@link DeltaTracker} (no render thread needed). */

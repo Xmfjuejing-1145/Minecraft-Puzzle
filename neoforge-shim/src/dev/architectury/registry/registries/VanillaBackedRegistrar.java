@@ -112,6 +112,11 @@ final class VanillaBackedRegistrar<T> implements Registrar<T> {
             T value = (T) staged.get();
             return value;
         }
+        RegistryService<Object> service = ForgeRegistryBridge.service();
+        if (service.isStaged(serviceKey(), id.toString()) && !service.isPresent(serviceKey(), id.toString())) {
+            // Staged but not landed: do not fall back to the vanilla registry default (air for items).
+            return null;
+        }
         Registry<T> registry = registry();
         return registry == null ? null : registry.get(id);
     }

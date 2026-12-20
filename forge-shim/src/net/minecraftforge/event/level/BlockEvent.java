@@ -20,6 +20,7 @@ package net.minecraftforge.event.level;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelAccessor;
@@ -155,6 +156,57 @@ public class BlockEvent extends Event {
         /** Immutable list of snapshots for every block replaced by this placement. */
         public List<BlockSnapshot> getReplacedBlockSnapshots() {
             return blockSnapshots;
+        }
+    }
+
+    /**
+     * Fired when an entity tramples farmland (1.21.1 shape). Cancelling keeps the farmland intact.
+     * The Architectury bridge maps this to {@code InteractionEvent.FARMLAND_TRAMPLE}.
+     */
+    @Cancelable
+    public static class FarmlandTrampleEvent extends BlockEvent {
+
+        private final float fallDistance;
+        private final Entity entity;
+
+        public FarmlandTrampleEvent(Level level, BlockPos pos, BlockState state, float fallDistance,
+                                    Entity entity) {
+            super(level, pos, state);
+            this.fallDistance = fallDistance;
+            this.entity = entity;
+        }
+
+        public float getFallDistance() {
+            return fallDistance;
+        }
+
+        public Entity getEntity() {
+            return entity;
+        }
+    }
+
+    /**
+     * Fired when a falling-block entity lands on the ground (1.21.1 shape). The Architectury
+     * bridge maps this to {@code BlockEvent.FALLING_LAND}.
+     */
+    public static class FallingBlockLandEvent extends BlockEvent {
+
+        private final BlockState landingState;
+        private final FallingBlockEntity entity;
+
+        public FallingBlockLandEvent(Level level, BlockPos pos, BlockState state,
+                                     BlockState landingState, FallingBlockEntity entity) {
+            super(level, pos, state);
+            this.landingState = landingState;
+            this.entity = entity;
+        }
+
+        public BlockState getLandingState() {
+            return landingState;
+        }
+
+        public FallingBlockEntity getEntity() {
+            return entity;
         }
     }
 }

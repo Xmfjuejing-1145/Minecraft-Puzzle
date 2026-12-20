@@ -22,6 +22,8 @@ import com.mojang.blaze3d.platform.Window;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraftforge.eventbus.api.Event;
 
+import java.util.List;
+
 /** Forge GUI overlay customization events (1.21.1 shape). */
 public abstract class CustomizeGuiOverlayEvent extends Event {
 
@@ -79,6 +81,32 @@ public abstract class CustomizeGuiOverlayEvent extends Event {
 
         public void setPosY(int posY) {
             this.posY = posY;
+        }
+    }
+
+    /**
+     * Fired when the debug overlay (F3) text lists are gathered (1.21.1 shape). The left and right
+     * text lists are exposed for the Architectury bridge's {@code ClientGuiEvent.DEBUG_TEXT_LEFT} /
+     * {@code DEBUG_TEXT_RIGHT} hooks.
+     */
+    public static class DebugText extends CustomizeGuiOverlayEvent {
+
+        private final List<String> leftTexts;
+        private final List<String> rightTexts;
+
+        public DebugText(Window window, GuiGraphics guiGraphics, float partialTick,
+                         List<String> leftTexts, List<String> rightTexts) {
+            super(window, guiGraphics, partialTick);
+            this.leftTexts = leftTexts;
+            this.rightTexts = rightTexts;
+        }
+
+        public List<String> getLeftTexts() {
+            return leftTexts;
+        }
+
+        public List<String> getRightTexts() {
+            return rightTexts;
         }
     }
 }

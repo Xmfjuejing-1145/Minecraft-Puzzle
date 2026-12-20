@@ -378,3 +378,20 @@ mods/*.jar
 2. 用「有玩家进服」的环境补测 §7.1 全部事件，并走 `build.sh → 服务端 → 离屏客户端 → 进世界 → ./pdt issues --fail-on P0 → ./pdt audit` 全链路。
 3. 第二批抽样轻量模组（AppleSkin、Controlling、Jade、Patchouli、FerriteCore 等）加入 `matrix/forge/mods/`，每个记录：能识别 / 能实例化 / 生命周期走完 / 进服无异常 / 可交互。
 4. 每轮复测记录按键注册数、标题屏 tick、ERROR/Exception 计数，更新 §1.3 基线。
+
+### 7.8 残余缺口与诚实限制（Forge 收尾汇总）
+
+> 汇总口径（与 `docs/HANDOVER.md` §24.4 对齐）：以下为 Forge 长尾块收尾后仍存在的缺口与诚实限制，实测基线见 §7.6 / §7.7 与 `conformance/matrix-report.json`。round12 为专用服务端 23 样本矩阵（`entered_world` 23/23、success 17、skipped 6、failed 0）；这些限制不因矩阵全绿而消失。
+
+- **真实玩家进服交互 / 真实网络管线未验证**：真实玩家进服交互、真实 MC Netty 完整管线、真实收件人路由（`PLAYER` / `ALL` / `EXCEPT` / `TRACKING` / `CHUNK` / `DIMENSION`）、登录握手全路径仍未验证；网络与配置同步自测走的是家族中性 `SocketTransport` loopback TCP 往返（`ConfigSyncService` 亦为本地 TCP loopback），**不是真实 Netty 场景**；`buildPacket` RawPayload 接收侧 codec 仍缺。
+- **客户端运行期矩阵未建立**：客户端进服后的交互/渲染运行期矩阵尚未建立；round12 仅跑专用服务端 23 个真实样本（无玩家进服交互），样本级行为探针 N/A，L3 仅系统级门禁（kernel_gate + conformance）；`success` 仅表示服务端 `Done` 且无样本失败链，**不代表客户端渲染或交互已验证**。
+- **API 长尾与语义缺口**：
+  - Architectury 仅 starter slice（19 个 shim + 55 断言）：事件总线桥接（`EventHandler.init()` 为空操作）、网络入站分发到接收器、注册表 staged→landing 回调回放及其余 API 面均未接，且无真实 1.21.1 Forge 渠道样本对照。
+  - Bookshelf 自定义 `Ingredient` 因 vanilla `Ingredient` 为 final/private 无法继承，仅表面建模；`AbstractIngredient` 同样仅表面覆盖。
+  - Forge 能量（`IEnergyStorage` / `EnergyStorage` / `EmptyEnergyStorage`）仅内存与 NBT 往返，无存档/网络同步/第三方能量桥接；世界级 capability 查询语义不完整。
+  - `FluidUtil` 仅容器↔tank 子集，无世界或方块实体查询（`getFluidHandler(Level, BlockPos, Direction)`）、无 `tryPickUpFluid`/`tryPlaceFluid`/方块替换链路/桶音效/逐栈能力副本。
+  - `ItemStackHandler` 仅 standalone NBT 快照回填，无玩家背包 `ITEM_HANDLER` 查找与 `giveItemToPlayer` 溢出收纳。
+  - `EventBusEngine` / `IEventListenerFactory` 插件式 ASM 装配未建（shim 用反射 / MethodHandle）；`Event.getListenerList()` / `ListenerList` 内部注册表未暴露；`@HasResult` 不跨监听器合并；异常后派发策略与真实 eventbus 不同（shim 单监听器隔离继续派发）；`shutdown()`/`start()` 状态机未挂接 FML 生命周期。
+  - 其他形状桩/未接触发点：`RegisterClientCommandsEvent`、`ModList` / `ModContainer` SPI 占位、`RegisterEvent.getForgeRegistry()` 为 null、`AttachCapabilitiesEvent` 通用派发不完整、`ScreenEvent.Opening` / `GatherComponents` 回写限制等，逐项见 §7.2–§7.5。
+- **样本口径与客户端专属入口**：`CoordinatesDisplay` 未在代码中被显式标为 client-only skip；round12 的 skipped 归类（场景 B）依赖失败链归因（`ClientOnlyClassGuard.clientOnlyFailureReason`）与 BoxLib `ClientUtils.getConfigFolder()` 配置目录回退，而非静态 client-only 标记（静态「引用即跳过」会误伤 `dynamic-fps` 类混合模组）；`ClientUtils.getClient()` 真实客户端实例仍未提供。`BuildGuide` / `outerjardemo` / `wthit` 3 个 success 样本 `constructed=false`，说明入口构造未被生命周期标记确认（`level1_constructed` 16/23）；`Bookshelf` 日志仍保留其自身 mixin quarantine / accessor `IllegalClassLoadError` 非阻塞告警。
+- **JarJar / AT / 其他**：`outerjardemo` 仅验证到进世界（`constructed=false`），JarJar 嵌套路径边界待更多真实样本；`AccessTransformer` 的 `parseAt` 已接 `AtSrgMapper`，但 `private`/`private-f` 只读不宽化、无映射 SRG 条目无法命中（仅日志提示）。

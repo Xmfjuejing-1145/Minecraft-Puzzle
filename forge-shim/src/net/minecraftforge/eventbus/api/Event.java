@@ -18,6 +18,8 @@
  */
 package net.minecraftforge.eventbus.api;
 
+import net.minecraftforge.eventbus.ListenerList;
+
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -140,6 +142,15 @@ public class Event {
                     "Attempted to set event phase to " + phase + " when already " + this.phase);
         }
         this.phase = phase;
+    }
+
+    /**
+     * Internal listener registry for the runtime event class, mirroring the reference
+     * {@code Event#getListenerList()} bytecode: the list is fetched through
+     * {@link EventListenerHelper#getListenerListInternal(Class, boolean)} with the child flag set.
+     */
+    public ListenerList getListenerList() {
+        return EventListenerHelper.getListenerListInternal(getClass(), true);
     }
 
     /**

@@ -18,6 +18,20 @@
  */
 package net.minecraftforge.eventbus.api;
 
-/** Marker for a single event listener (Forge 6.x event bus). */
+/**
+ * Marker for a single event listener (Forge 6.x event bus).
+ *
+ * <p>Verified against {@code eventbus-6.2.33.jar} with {@code javap}: the listener receives the
+ * event through {@link #invoke(Event)}; {@link #listenerName()} defaults to the implementation
+ * class name, the same as the reference bytecode.</p>
+ */
 public interface IEventListener {
+
+    /** Invokes this listener for the dispatched event. */
+    void invoke(Event event);
+
+    /** Human-readable listener name used by diagnostics and the exception handler. */
+    default String listenerName() {
+        return getClass().getName();
+    }
 }

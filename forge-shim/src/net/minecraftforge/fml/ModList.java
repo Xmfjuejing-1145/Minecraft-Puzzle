@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -116,50 +117,124 @@ public final class ModList {
     }
 
     /**
-     * 形状桩：forgespi 类型未建模。
-     *
-     * <p>Real Forge 52.1.21 {@code ModList#getModFiles()} returns {@code List<IModFileInfo>}; that
-     * interface pulls in {@code IModInfo}/{@code IConfigurable} and related Maven types that are not on
-     * the shim compilation class path, so this stub returns an empty list instead of a typed file
-     * view. Signature verified with {@code javap} against {@code fmlcore-1.21.1-52.1.21.jar}.</p>
+     * Registered mod files as lightweight file-info snapshots. Real Forge 52.1.21 returns
+     * {@code List<IModFileInfo>}; the forgespi interface and its Maven version types are not on the
+     * shim class path, so the elements are snapshot records exposing the same accessor names as
+     * the reference SPI ({@code getMods()} / {@code moduleName()} / {@code versionString()} /
+     * {@code getLicense()} / {@code getFileProperties()}). Shape verified with {@code javap}
+     * against {@code fmlcore-1.21.1-52.1.21.jar} and {@code forgespi.jar}.
      */
     public List<Object> getModFiles() {
-        return List.of();
+        List<Object> files = new ArrayList<>();
+        for (ModContainer container : MODS.values()) {
+            files.add(toFileInfo(container));
+        }
+        return files;
     }
 
     /**
-     * 形状桩：forgespi 类型未建模. Real Forge returns the {@code IModFileInfo} for the given mod id
-     * (nullable); the type is not modeled in this shim, so this returns {@code null}.
+     * File-info snapshot owning the given mod id, or {@code null} when the mod is not loaded.
+     * Real Forge returns the nullable {@code IModFileInfo} for the id.
      */
     public Object getModFileById(String modId) {
+        if (modId == null || modId.isEmpty()) {
+            return null;
+        }
+        for (ModContainer container : MODS.values()) {
+            if (modId.equals(container.getModId())) {
+                return toFileInfo(container);
+            }
+        }
         return null;
     }
 
     /**
-     * 形状桩：forgespi 类型未建模. Real Forge returns {@code List<ModFileScanData>} (class and
-     * annotation scan results); the scan-data model is not built in this shim, so this returns an
-     * empty list.
+     * Scan-data snapshots for the loaded mod files. Real Forge returns
+     * {@code List<ModFileScanData>} carrying the per-file annotation/class scan results; this shim
+     * does not scan jar bytecode at runtime, so the annotation/class sets are empty and the
+     * snapshot lists the associated mod file info (the real scan-data model fields are preserved
+     * as accessors).
      */
     public List<Object> getAllScanData() {
-        return List.of();
+        List<ModFileInfoSnapshot> files = new ArrayList<>();
+        for (ModContainer container : MODS.values()) {
+            files.add(toFileInfo(container));
+        }
+        return List.of(new ModFileScanDataSnapshot(Set.of(), Set.of(), files));
     }
 
-    /**
-     * 形状桩：forgespi 类型未建模. Real Forge iterates its {@code IModFile}s through this consumer;
-     * the {@code IModFile} type is unavailable on the shim class path, so this no-ops. The consumer
-     * parameter is typed {@code Object} as a shape placeholder, not the real {@code IModFile}.
-     */
+    /** Iterates every registered mod file through the given consumer (real Forge iterates IModFiles). */
     public void forEachModFile(Consumer<Object> consumer) {
-        // No-op: the forgespi IModFile model is not built (see FORGE_COMPAT §7.5).
+        for (Object file : getModFiles()) {
+            consumer.accept(file);
+        }
+    }
+
+    /** Maps every registered mod file with the given function (real Forge maps IModFiles). */
+    public <T> Stream<T> applyForEachModFile(Function<Object, T> function) {
+        return getModFiles().stream().map(function);
+    }
+
+    private ModFileInfoSnapshot toFileInfo(ModContainer container) {
+        return new ModFileInfoSnapshot(container.getNamespace(), container.getVersionString(), "",
+                Map.of(), List.of(container.getModInfo()));
     }
 
     /**
-     * 形状桩：forgespi 类型未建模. Real Forge maps each {@code IModFile} with this function; the
-     * {@code IModFile} type is unavailable on the shim class path, so this returns an empty stream.
-     * The function parameter is typed {@code Object} as a shape placeholder.
+     * Lightweight snapshot of a real Forge {@code IModFileInfo}. The forgespi interface and its
+     * {@code IConfigurable} / language-loader types are deliberately not implemented here.
      */
-    public <T> Stream<T> applyForEachModFile(Function<Object, T> function) {
-        return Stream.empty();
+    public record ModFileInfoSnapshot(String moduleName, String versionString, String license,
+            Map<String, Object> fileProperties, List<ModContainer.ModInfo> mods) {
+
+        public List<ModContainer.ModInfo> getMods() {
+            return mods;
+        }
+
+        public String moduleName() {
+            return moduleName;
+        }
+
+        public String versionString() {
+            return versionString;
+        }
+
+        public String getLicense() {
+            return license;
+        }
+
+        public Map<String, Object> getFileProperties() {
+            return fileProperties;
+        }
+    }
+
+    /**
+     * Lightweight snapshot of a real Forge {@code ModFileScanData}. Annotation/class discovery is
+     * not performed by this runtime; the record keeps the reference scan-data structure.
+     */
+    public record ModFileScanDataSnapshot(Set<AnnotationData> annotations, Set<ClassData> classes,
+            List<ModFileInfoSnapshot> modFiles) {
+
+        public Set<AnnotationData> getAnnotations() {
+            return annotations;
+        }
+
+        public Set<ClassData> getClasses() {
+            return classes;
+        }
+
+        public List<ModFileInfoSnapshot> getIModInfoData() {
+            return modFiles;
+        }
+
+        /** One discovered annotation (reference: {@code ModFileScanData.AnnotationData}). */
+        public record AnnotationData(String annotationType, String targetType, String memberName,
+                                     String className) {
+        }
+
+        /** One discovered class (reference: {@code ModFileScanData.ClassData}). */
+        public record ClassData(String className, String superclassName) {
+        }
     }
 
     public boolean isLoaded(String modId) {

@@ -16,9 +16,14 @@
  *
  * WIP / experimental: this project is incomplete; do not use for daily play.
  */
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraftforge.eventbus.EventBus;
+import net.minecraftforge.eventbus.EventBusEngine;
+import net.minecraftforge.eventbus.ListenerList;
+import net.minecraftforge.eventbus.NamedEventListener;
+import net.minecraftforge.eventbus.ReflectionListenerFactory;
 import net.minecraftforge.eventbus.api.BusBuilder;
 import net.minecraftforge.eventbus.api.Cancelable;
 import net.minecraftforge.eventbus.api.Event;
@@ -27,6 +32,8 @@ import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.eventbus.api.IEventListener;
 import net.minecraftforge.eventbus.api.IEventExceptionHandler;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
+import org.objectweb.asm.Type;
+import org.objectweb.asm.tree.ClassNode;
 
 /**
  * Self-test for the Forge eventbus lifecycle / builder / dispatch semantics that the real
@@ -272,6 +279,18 @@ public final class PlatformForgeEventBusSemanticsSelfTest {
 
     // ====================== cancelable inheritance tests ========================
 
+    static class SubProbeEvent extends ProbeEvent {
+    }
+
+    static final class RegistrySubscriber {
+        final List<String> calls = new ArrayList<>();
+
+        @SubscribeEvent
+        public void onProbe(ProbeEvent event) {
+            calls.add("anno");
+        }
+    }
+
     private static void verifyCancelableInheritance() {
         System.out.println("  -- @Cancelable superclass-chain recognition");
         check("cancelable annotation inherited from superclass",
@@ -282,6 +301,82 @@ public final class PlatformForgeEventBusSemanticsSelfTest {
         check("inherited cancelable event cancels successfully", inherited.isCanceled());
     }
 
+    // ==================== ListenerList registry / engine / factory ====================
+
+    private static int busId(EventBus bus) {
+        try {
+            java.lang.reflect.Field field = EventBus.class.getDeclaredField("busID");
+            field.setAccessible(true);
+            return field.getInt(bus);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static void verifyListenerRegistry() {
+        System.out.println("  -- ListenerList: per-event registry + parent chain");
+        EventBus bus = new EventBus();
+        bus.addListener(EventPriority.NORMAL, false, ProbeEvent.class, e -> {
+        });
+        RegistrySubscriber subscriber = new RegistrySubscriber();
+        bus.register(subscriber);
+
+        ListenerList list = new ProbeEvent().getListenerList();
+        check("event exposes a non-null ListenerList", list != null);
+
+        int id = busId(bus);
+        check("registered listeners appear in the bus ListenerList",
+                list.getListeners(id).length == 2);
+        check("registry entries are IEventListener",
+                list.getListeners(id)[0] instanceof IEventListener
+                        && list.getListeners(id)[1] instanceof IEventListener);
+
+        ListenerList subList = new SubProbeEvent().getListenerList();
+        check("subclass list inherits the parent listener",
+                subList.getListeners(id).length == 2);
+
+        bus.unregister(subscriber);
+        check("unregister removes the listener from the ListenerList",
+                list.getListeners(id).length == 1);
+    }
+
+    private static void verifyEngineAndFactory() {
+        System.out.println("  -- EventBusEngine classification + IEventListenerFactory path");
+        EventBusEngine engine = new EventBusEngine();
+        Type demoType = Type.getType("Lnet/demo/Mod;");
+        Type mcType = Type.getType("Lnet/minecraft/Mod;");
+        Type mojangType = Type.getType("Lcom/mojang/Mod;");
+        check("engine accepts mod classes", engine.handlesClass(demoType));
+        check("engine rejects vanilla classes",
+                !engine.handlesClass(mcType) && !engine.handlesClass(mojangType));
+        check("engine reports no pending ASM dispatcher", !engine.findASMEventDispatcher(demoType));
+        check("engine leaves the class node untouched", engine.processClass(new ClassNode(), demoType) == 0);
+
+        ReflectionListenerFactory factory = new ReflectionListenerFactory();
+        RegistrySubscriber subscriber = new RegistrySubscriber();
+        Method method;
+        IEventListener listener;
+        try {
+            method = RegistrySubscriber.class.getMethod("onProbe", ProbeEvent.class);
+            listener = factory.create(method, subscriber);
+        } catch (ReflectiveOperationException e) {
+            throw new RuntimeException(e);
+        }
+        check("factory produces an IEventListener", listener != null);
+        listener.invoke(new ProbeEvent());
+        check("factory listener invokes the subscriber method",
+                subscriber.calls.equals(List.of("anno")));
+        String uniqueName = factory.getUniqueName(method);
+        check("factory unique name carries class/method/param",
+                uniqueName.contains("RegistrySubscriber") && uniqueName.contains("onProbe")
+                        && uniqueName.contains("ProbeEvent"));
+
+        NamedEventListener named = new NamedEventListener(listener, "probe-named");
+        check("named wrapper reports the explicit name", "probe-named".equals(named.listenerName()));
+        named.invoke(new ProbeEvent());
+        check("named wrapper delegates to its delegate", subscriber.calls.size() == 2);
+    }
+
     public static void main(String[] args) {
         System.out.println("[platform-forge-eventbus-semantics] lifecycle/builder/dispatch self-test");
         verifyLifecycle();
@@ -289,6 +384,8 @@ public final class PlatformForgeEventBusSemanticsSelfTest {
         verifyExceptionHandler();
         verifySnapshot();
         verifyCancelableInheritance();
+        verifyListenerRegistry();
+        verifyEngineAndFactory();
 
         System.out.println("[platform-forge-eventbus-semantics] " + passed + " passed, "
                 + failed + " failed");

@@ -24,6 +24,7 @@ import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.common.ClientboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -31,10 +32,15 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.neoforged.api.distmarker.Dist;
+import net.minecraftforge.event.network.CustomPayloadEvent;
+import net.minecraftforge.network.ChannelBuilder;
 import net.minecraftforge.network.PacketDistributor;
+import net.minecraftforge.network.payload.PayloadConnection;
+import net.minecraftforge.network.payload.PayloadFlow;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -43,9 +49,33 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>Shape follows Architectury 13.x {@code dev.architectury.networking.NetworkManager}. Receivers
  * are kept in a side-keyed registry; outbound sends delegate to the existing Forge-family
  * {@link PacketDistributor} (real connection when a recipient/connection is present, guarded
- * otherwise). The inbound bridge that feeds Forge-family payloads into these receivers is not wired
- * in this slice (listed residual in the W2-2 evidence doc); the receiver registry, can-receive
- * predicates and the probe-side dispatch hook are exercised by the kernel self-test.</p>
+ * otherwise).</p>
+ *
+ * <p><b>Inbound (round14-A)</b>: typed receivers registered through
+ * {@link #registerReceiver(Side, CustomPacketPayload.Type, StreamCodec, NetworkReceiver)} (and
+ * messages registered on {@link NetworkChannel}) are additionally bound to the Forge-family
+ * payload channel {@code architectury:network} (built with
+ * {@link ChannelBuilder#payloadChannel()}). When a payload reaches the process through the Forge
+ * payload bridge ({@code ForgePayloadBridge.handle} on the client, {@code handleServer} on the
+ * server, or the real connection bridge), the channel dispatches it to the matching receiver with
+ * a {@link PacketContext} adapted from {@link CustomPayloadEvent.Context}:</p>
+ * <ul>
+ *   <li>{@code getPlayer()} — {@code context.getSender()} (the sending {@link ServerPlayer} on the
+ *       server; {@code null} on the client);</li>
+ *   <li>{@code queue(runnable)} — {@code context.enqueueWork(runnable)} (runs inline when already
+ *       on the side's main thread or when no game loop is booted);</li>
+ *   <li>{@code getEnvironment()} — {@link Env#CLIENT} when {@code context.isClientSide()}, else
+ *       {@link Env#SERVER};</li>
+ *   <li>{@code registryAccess()} — {@link RegistryAccess#EMPTY} (the shim context carries no
+ *       registry access; recorded residual).</li>
+ * </ul>
+ * <p>The payload channel shim keys registered entries by payload type id only (no per-flow
+ * table), so one entry per type id is bound and the arrival side decides which side's receiver
+ * runs: client-side arrival → S2C receiver, server-side arrival → C2S receiver.</p>
+ *
+ * <p><b>诚实限制</b>：raw-buffer receivers ({@link #registerReceiver(Side, ResourceLocation, NetworkReceiver)})
+ * 与 {@link #registerS2CPayloadType(ResourceLocation)} 仍无真实入站编解码（无 codec 可挂）；
+ * 真实 Netty 管线上的收发仍属运行期验证范围（见 round14-D 报告）。</p>
  */
 public final class NetworkManager {
 
@@ -106,6 +136,13 @@ public final class NetworkManager {
     private static final Map<Side, Map<CustomPacketPayload.Type<?>, NetworkReceiver<?>>> PAYLOAD_RECEIVERS =
             new ConcurrentHashMap<>();
 
+    /** Forge payload channel carrying Architectury typed payloads and NetworkChannel messages. */
+    private static final ResourceLocation CHANNEL_ID =
+            ResourceLocation.fromNamespaceAndPath("architectury", "network");
+    private static final Object CHANNEL_LOCK = new Object();
+    private static final Set<ResourceLocation> BOUND_PAYLOAD_TYPES = ConcurrentHashMap.newKeySet();
+    private static PayloadConnection<CustomPacketPayload> payloadConnection;
+
     // ------------------------------------------------------------ registration
 
     /** Register a raw-buffer receiver for the given side and packet id. */
@@ -126,22 +163,110 @@ public final class NetworkManager {
                                                                          NetworkReceiver<T> receiver) {
         Objects.requireNonNull(side, "side");
         Objects.requireNonNull(type, "type");
-        // codec is retained for API parity; the receiver registry keys on the payload type id.
+        if (receiver != null) {
+            PAYLOAD_RECEIVERS.computeIfAbsent(side, k -> new ConcurrentHashMap<>()).put(type, receiver);
+        }
+        if (codec != null) {
+            attachInbound(type, codec, null);
+        }
+    }
+
+    /** Reserve an S2C payload type id (metadata hook; a codec is still required for inbound decode). */
+    public static void registerS2CPayloadType(ResourceLocation id) {
+        // No codec is available for a bare id, so nothing can be bound on the payload channel yet.
+    }
+
+    /** Register an S2C payload type with its codec on the Architectury payload channel. */
+    public static <T extends CustomPacketPayload> void registerS2CPayloadType(
+            CustomPacketPayload.Type<T> type, StreamCodec<RegistryFriendlyByteBuf, T> codec) {
+        Objects.requireNonNull(type, "type");
+        if (codec != null) {
+            attachInbound(type, codec, null);
+        }
+    }
+
+    /**
+     * Bind a payload type + codec to the shared {@code architectury:network} Forge payload channel.
+     * Inbound payloads are dispatched to {@code explicitReceiver} when supplied, otherwise to the
+     * receiver registered for the arrival side (client → S2C, server → C2S).
+     */
+    static <T extends CustomPacketPayload> void attachInbound(CustomPacketPayload.Type<T> type,
+                                                               StreamCodec<RegistryFriendlyByteBuf, T> codec,
+                                                               NetworkReceiver<T> explicitReceiver) {
+        Objects.requireNonNull(type, "type");
+        if (codec == null || !BOUND_PAYLOAD_TYPES.add(type.id())) {
+            return;
+        }
+        synchronized (CHANNEL_LOCK) {
+            PayloadConnection<CustomPacketPayload> connection = payloadConnection();
+            PayloadFlow<RegistryFriendlyByteBuf, CustomPacketPayload> flow =
+                    connection.play().flow(PacketFlow.CLIENTBOUND);
+            flow.add(type, codec, (payload, context) -> dispatchPayload(payload, context, explicitReceiver));
+            flow.build();
+        }
+    }
+
+    private static PayloadConnection<CustomPacketPayload> payloadConnection() {
+        if (payloadConnection == null) {
+            payloadConnection = ChannelBuilder.named(CHANNEL_ID)
+                    .networkProtocolVersion(1)
+                    .optional()
+                    .payloadChannel();
+        }
+        return payloadConnection;
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static <T extends CustomPacketPayload> void dispatchPayload(T payload,
+                                                                         CustomPayloadEvent.Context context,
+                                                                         NetworkReceiver<T> explicitReceiver) {
+        NetworkReceiver<T> receiver = explicitReceiver;
+        if (receiver == null) {
+            Side side = context != null && context.isClientSide() ? Side.S2C : Side.C2S;
+            receiver = (NetworkReceiver) payloadReceiverFor(side, payload.type());
+        }
         if (receiver == null) {
             return;
         }
-        PAYLOAD_RECEIVERS.computeIfAbsent(side, k -> new ConcurrentHashMap<>()).put(type, receiver);
+        receiver.receive(payload, new ForgePacketContext(context));
     }
 
-    /** Reserve an S2C payload type id (shape hook; payload codec bridging is a residual). */
-    public static void registerS2CPayloadType(ResourceLocation id) {
-        // No-op in this slice: type id reservation is a metadata hook.
-    }
+    /** {@link PacketContext} adapter over the Forge payload event context. */
+    private static final class ForgePacketContext implements PacketContext {
 
-    /** Register an S2C payload type with its codec (shape hook; inbound dispatch is a residual). */
-    public static <T extends CustomPacketPayload> void registerS2CPayloadType(
-            CustomPacketPayload.Type<T> type, StreamCodec<RegistryFriendlyByteBuf, T> codec) {
-        // No-op in this slice: codec retained for parity; inbound dispatch not wired yet.
+        private final CustomPayloadEvent.Context context;
+
+        private ForgePacketContext(CustomPayloadEvent.Context context) {
+            this.context = context;
+        }
+
+        @Override
+        public Player getPlayer() {
+            return context == null ? null : context.getSender();
+        }
+
+        @Override
+        public void queue(Runnable runnable) {
+            if (runnable == null) {
+                return;
+            }
+            if (context == null) {
+                runnable.run();
+                return;
+            }
+            context.enqueueWork(runnable);
+        }
+
+        @Override
+        public Env getEnvironment() {
+            return context != null && context.isClientSide() ? Env.CLIENT : Env.SERVER;
+        }
+
+        @Override
+        public RegistryAccess registryAccess() {
+            // The Forge payload context does not carry registry access in this shim (residual).
+            return RegistryAccess.EMPTY;
+        }
     }
 
     // ------------------------------------------------------------ outbound dispatch

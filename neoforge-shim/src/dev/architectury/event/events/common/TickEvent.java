@@ -15,7 +15,8 @@
  * limitations under the License.
  *
  * WIP / experimental: this project is incomplete; do not use for daily play.
- */package dev.architectury.event.events.common;
+ */
+package dev.architectury.event.events.common;
 
 import dev.architectury.event.Event;
 import dev.architectury.event.EventFactory;
@@ -24,7 +25,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.player.Player;
 
 /**
- * Architectury API 13.0.8 {@code dev.architectury.event.events.common.TickEvent} (field names and
+ * Architectury API 13.0.8 {@code dev.architectury.event.events.common.TickEvent} (fields and
  * nested listener interfaces verified against {@code architectury-13.0.8-neoforge.jar} with
  * {@code javap}).
  *
@@ -33,22 +34,23 @@ import net.minecraft.world.entity.player.Player;
  * {@code TickEvent.LevelTickEvent.Pre/Post} for {@link ServerLevel} levels, {@code PLAYER_PRE/POST}
  * ← Forge {@code TickEvent.PlayerTickEvent.Pre/Post}.</p>
  *
- * <p><b>诚实限制</b>：客户端 tick/渲染事件（{@code CLIENT_PRE/POST} 等）不在本批；Forge 的
- * {@code ClientTickEvent} 由客户端桥接层发布，客户端专用 Architectury 事件待客户端 lane 补齐。</p>
+ * <p>Client tick events live in {@code dev.architectury.event.events.client.ClientTickEvent} and
+ * are bridged by {@code dev.architectury.event.ClientEventHandler.init()} (client environment
+ * only).</p>
  */
 public interface TickEvent<T> {
 
-    Event<Server> SERVER_PRE = EventFactory.createLoop();
+    Event<Server> SERVER_PRE = EventFactory.createLoop(Server.class);
 
-    Event<Server> SERVER_POST = EventFactory.createLoop();
+    Event<Server> SERVER_POST = EventFactory.createLoop(Server.class);
 
-    Event<ServerLevelTick> SERVER_LEVEL_PRE = EventFactory.createLoop();
+    Event<ServerLevelTick> SERVER_LEVEL_PRE = EventFactory.createLoop(ServerLevelTick.class);
 
-    Event<ServerLevelTick> SERVER_LEVEL_POST = EventFactory.createLoop();
+    Event<ServerLevelTick> SERVER_LEVEL_POST = EventFactory.createLoop(ServerLevelTick.class);
 
-    Event<Player> PLAYER_PRE = EventFactory.createLoop();
+    Event<Player> PLAYER_PRE = EventFactory.createLoop(Player.class);
 
-    Event<Player> PLAYER_POST = EventFactory.createLoop();
+    Event<Player> PLAYER_POST = EventFactory.createLoop(Player.class);
 
     void tick(T instance);
 

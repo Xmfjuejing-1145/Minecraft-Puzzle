@@ -18,6 +18,7 @@
  */
 package dev.architectury.registry.registries;
 
+import dev.puzzle.platform.forge.family.registry.RegistryService;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -40,9 +41,9 @@ import java.util.function.Supplier;
  * Vanilla-backed {@link Registrar}: resolves entries through the shared family {@code RegistryService}
  * (STAGED→land→freeze path) and falls back to the vanilla registry.
  *
- * <p>Registration, lookup, id/raw-id/holder access are real. Deferred-entry listener firing is a
- * listed residual: listeners registered before landing are stored, but the later-resolution
- * callback into the family landing path is not wired in this slice.</p>
+ * <p>Registration, lookup, id/raw-id/holder access are real. Deferred-entry listener firing is
+ * wired through {@link LandingReplay}: a listener registered before its entry resolved is kept
+ * pending and replayed when the family {@code RegistryService} lands the entry (round14-A).</p>
  *
  * @param <T> registered value type
  */
@@ -56,6 +57,7 @@ final class VanillaBackedRegistrar<T> implements Registrar<T> {
     VanillaBackedRegistrar(RegistrarManager manager, ResourceKey<Registry<T>> registryKey) {
         this.manager = manager;
         this.registryKey = registryKey;
+        LandingReplay.track(this);
     }
 
     @Override
@@ -158,11 +160,68 @@ final class VanillaBackedRegistrar<T> implements Registrar<T> {
 
     @Override
     public void listen(ResourceLocation id, Consumer<T> consumer) {
-        listeners.computeIfAbsent(id, k -> new CopyOnWriteArrayList<>()).add(consumer);
+        if (id == null || consumer == null) {
+            return;
+        }
+        // Make sure family landings route through the replay wrapper before checking for a value.
+        LandingReplay.track(this);
+        String key = id.toString();
+        RegistryService<Object> service = ForgeRegistryBridge.service();
+        if (isPendingStage(service, key)) {
+            // Staged but not landed yet: hold the listener and replay it when the family service
+            // lands the entry. (Deliberately do not fall back to get(id): the vanilla registry's
+            // get(ResourceLocation) returns the registry default — air for items — for unknown ids.)
+            listeners.computeIfAbsent(id, k -> new CopyOnWriteArrayList<>()).add(consumer);
+            // Close the race with a landing that completed between the check and the insertion.
+            service = ForgeRegistryBridge.service();
+            if (!isPendingStage(service, key) && service.isPresent(serviceKey(), key)) {
+                T landed = get(id);
+                if (landed != null) {
+                    firePending(id, landed);
+                }
+            }
+            return;
+        }
         T value = get(id);
         if (value != null) {
             consumer.accept(value);
+            return;
         }
+        listeners.computeIfAbsent(id, k -> new CopyOnWriteArrayList<>()).add(consumer);
+    }
+
+    private boolean isPendingStage(RegistryService<Object> service, String id) {
+        return service.isStaged(serviceKey(), id) && !service.isPresent(serviceKey(), id);
+    }
+
+    private void firePending(ResourceLocation id, T value) {
+        List<Consumer<T>> pending = listeners.remove(id);
+        if (pending == null || pending.isEmpty()) {
+            return;
+        }
+        for (Consumer<T> listener : pending) {
+            listener.accept(value);
+        }
+    }
+
+    /**
+     * Landing replay callback from {@link LandingReplay}: the family service landed
+     * {@code registryKey#id} with {@code value}. Fires (and clears) any pending listeners of this
+     * registrar for that entry.
+     */
+    void onLanded(String landedRegistryKey, String landedId, Object value) {
+        if (!serviceKey().equals(landedRegistryKey) || value == null) {
+            return;
+        }
+        ResourceLocation id;
+        try {
+            id = ResourceLocation.parse(landedId);
+        } catch (RuntimeException malformed) {
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        T typed = (T) value;
+        firePending(id, typed);
     }
 
     @Override

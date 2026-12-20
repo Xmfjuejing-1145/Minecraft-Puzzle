@@ -59,10 +59,12 @@ import java.util.function.Consumer;
  * the configured marker type, otherwise {@link IllegalArgumentException} is thrown before
  * dispatch.</p>
  *
- * <p>Listeners are assembled through the {@link IEventListenerFactory} and registered onto the
- * per-event-class {@link ListenerList}; the reference bus's engine/ASM dispatcher generation is
- * not present in this runtime (see {@link EventBusEngine}), but the factory, listener registry
- * and per-bus-id dispatch paths are real.</p>
+ * <p>Listeners are assembled through the {@link IEventListenerFactory} (the {@link AsmListenerFactory}
+ * generates an ASM wrapper class per subscriber method, defined through the dedicated
+ * {@link ASMClassLoader}) and registered onto the per-event-class {@link ListenerList}. The
+ * reference bus's ModLauncher transform pipeline is not present in this runtime (see
+ * {@link EventBusEngine}), but the ASM wrapper generation/loading, listener registry and
+ * per-bus-id dispatch paths are real.</p>
  */
 public final class EventBus implements IEventBus {
 
@@ -181,7 +183,7 @@ public final class EventBus implements IEventBus {
         this.baseType = markerType == null ? Event.class : markerType;
         this.busID = MAX_ID.incrementAndGet();
         ListenerList.resize(busID);
-        this.factory = new ReflectionListenerFactory();
+        this.factory = new AsmListenerFactory();
     }
 
     /** Package-private bus id, used to read this bus's listeners from the {@link ListenerList}. */
@@ -230,6 +232,7 @@ public final class EventBus implements IEventBus {
                         @Override
                         public void invoke(Event event) {
                             try {
+                                fallbackMethod.setAccessible(true);
                                 fallbackMethod.invoke(fallbackTarget, event);
                             } catch (Throwable t) {
                                 reportListenerFailure(event, null, 0, t);
@@ -305,6 +308,17 @@ public final class EventBus implements IEventBus {
                 || root != cause) {
             root.printStackTrace(System.out);
         }
+    }
+
+    /** Rethrows the listener failure after reporting it, wrapping checked exceptions. */
+    private static RuntimeException propagate(Throwable t) {
+        if (t instanceof RuntimeException runtime) {
+            throw runtime;
+        }
+        if (t instanceof Error error) {
+            throw error;
+        }
+        throw new RuntimeException(t);
     }
 
     @Override
@@ -469,7 +483,11 @@ public final class EventBus implements IEventBus {
                     try {
                         listener.invoke(event);
                     } catch (Throwable t) {
+                        // Reference eventbus-6.2.33 catch block (verified with javap): the failure
+                        // is reported to the exception handler, then the throwable is rethrown and
+                        // dispatch aborts — listeners later in the order are not invoked.
                         reportListenerFailure(event, listener, index, t);
+                        throw propagate(t);
                     }
                 }
             }

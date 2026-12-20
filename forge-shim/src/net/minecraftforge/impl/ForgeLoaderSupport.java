@@ -86,6 +86,7 @@ public final class ForgeLoaderSupport {
                 } else {
                     attach(MinecraftForge.EVENT_BUS, type, instance);
                 }
+                ModList.scanModClass(modId, type);
                 registered++;
             } catch (Throwable failure) {
                 System.out.println("[Puzzle] Forge subscriber " + name + " failed: " + failure);
@@ -182,6 +183,8 @@ public final class ForgeLoaderSupport {
             FMLJavaModLoadingContext.pop();
         }
         container.setMod(instance);
+        // Reflection-discover the mod class and its @SubscribeEvent methods into the scan-data sets.
+        ModList.scanModClass(modId, type);
         // Client-only Forge mods are constructed during Minecraft.<init>, after the bootStrap-time
         // lifecycle driver already ran: deliver the pre-client lifecycle events to this late container.
         net.minecraftforge.fml.event.lifecycle.ForgeLifecycleDriver.fireLate(container);

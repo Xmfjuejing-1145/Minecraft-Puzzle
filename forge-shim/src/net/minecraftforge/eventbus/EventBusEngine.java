@@ -27,9 +27,12 @@ import org.objectweb.asm.tree.ClassNode;
  * rules verified with {@code javap -c}).
  *
  * <p>The reference engine drives {@code EventSubclassTransformer} / {@code EventAccessTransformer}
- * through ModLauncher and generates ASM dispatchers. The Puzzle runtime has no class-transform
- * pipeline, so this engine performs the same class classification but leaves every class node
- * untouched; the reflective listener factory covers subscriber dispatch instead.</p>
+ * through ModLauncher and tracks pending ASM dispatcher wrappers. The Puzzle runtime has no
+ * class-transform pipeline, so this engine performs the same class classification and reports the
+ * cached ASM wrappers built by {@link AsmListenerFactory}: {@link #processClass} reports the
+ * reference {@code 2} flag when a generated wrapper exists for the class, otherwise leaves the
+ * node untouched ({@code 0}); {@link #findASMEventDispatcher} reports whether a cached wrapper
+ * exists for the class.</p>
  */
 public final class EventBusEngine implements IEventBusEngine {
 
@@ -38,7 +41,12 @@ public final class EventBusEngine implements IEventBusEngine {
 
     @Override
     public int processClass(ClassNode node, Type type) {
-        // No ASM transformation in this runtime: report that the node was left unchanged.
+        // The reference returns 2 when a pending/built wrapper class exists for this type; the
+        // reference subclass/access transformers are not present in this runtime, so every other
+        // node is left unchanged (flag 0).
+        if (hasWrapper(type)) {
+            return 2;
+        }
         return 0;
     }
 
@@ -53,7 +61,10 @@ public final class EventBusEngine implements IEventBusEngine {
 
     @Override
     public boolean findASMEventDispatcher(Type type) {
-        // No pending generated dispatchers exist in this runtime.
-        return false;
+        return hasWrapper(type);
+    }
+
+    private static boolean hasWrapper(Type type) {
+        return AsmListenerFactory.hasWrapperForClassName(type.getClassName());
     }
 }

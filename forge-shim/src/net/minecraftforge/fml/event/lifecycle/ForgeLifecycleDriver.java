@@ -26,6 +26,7 @@ import net.minecraft.client.color.block.BlockColors;
 import net.minecraft.client.color.item.ItemColors;
 import net.minecraft.client.particle.ParticleEngine;
 import net.minecraft.world.level.ColorResolver;
+import net.minecraftforge.eventbus.EventBus;
 import net.minecraftforge.eventbus.api.IEventBus;
 import net.minecraftforge.fml.ModContainer;
 import net.minecraftforge.fml.ModList;
@@ -60,6 +61,10 @@ public final class ForgeLifecycleDriver {
             postEach(container -> new FMLDedicatedServerSetupEvent(container));
             postEach(container -> new FMLLoadCompleteEvent(container));
         }
+        // Load-complete stage: shut every mod bus, matching the reference lifecycle. Once shut the
+        // mod bus drops future posts (post returns false, no listener runs); the shared game bus
+        // is not shut here.
+        shutdownModBuses();
         System.out.println("[Puzzle] fired forge lifecycle events (" + (client ? "client" : "server") + ")");
     }
 
@@ -164,6 +169,34 @@ public final class ForgeLifecycleDriver {
         }
         postEach(container -> new FMLClientSetupEvent(container));
         postEach(container -> new FMLLoadCompleteEvent(container));
+        // Client load-complete stage: shut the mod buses, mirroring the server-side path above.
+        shutdownModBuses();
+    }
+
+    /**
+     * Shuts every Forge mod event bus after the load-complete stage, matching the reference
+     * lifecycle: a shut mod bus drops future posts (returns {@code false}, no listener runs).
+     * The shared game bus ({@code MinecraftForge.EVENT_BUS}) is deliberately not shut here.
+     */
+    public static synchronized void shutdownModBuses() {
+        for (ModContainer container : ModList.get().getMods()) {
+            if (container.getEventBus() instanceof EventBus bus) {
+                bus.shutdown();
+            }
+        }
+    }
+
+    /**
+     * Re-opens every mod bus (recovery / self-test re-entry). The reference runtime does not
+     * normally restart a shut mod bus; this hook exists so the bus lifecycle state can be
+     * exercised and restored deterministically.
+     */
+    public static synchronized void resumeModBuses() {
+        for (ModContainer container : ModList.get().getMods()) {
+            if (container.getEventBus() instanceof EventBus bus) {
+                bus.start();
+            }
+        }
     }
 
     /** @return the current Minecraft instance, or {@code null} when it is unavailable (dedicated server / tests). */

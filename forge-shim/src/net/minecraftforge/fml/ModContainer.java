@@ -23,9 +23,11 @@ import net.minecraftforge.fml.config.IConfigEvent;
 import net.minecraftforge.fml.config.ModConfig;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiPredicate;
 import java.util.function.Supplier;
@@ -53,6 +55,10 @@ public class ModContainer {
     private final Map<Class<? extends IExtensionPoint<?>>, Supplier<?>> extensionPoints =
             new ConcurrentHashMap<>();
     private final List<ModConfig> configs = new ArrayList<>();
+
+    /** Reflection-discovered scan data: annotated subscriber methods and the loaded mod classes. */
+    private final Set<ModList.AnnotationData> scanAnnotations = new LinkedHashSet<>();
+    private final Set<ModList.ClassData> scanClasses = new LinkedHashSet<>();
 
     public ModContainer(String modId, IEventBus eventBus) {
         this.modId = modId;
@@ -139,6 +145,52 @@ public class ModContainer {
 
         public OwningFileInfo getOwningFile() {
             return owningFile;
+        }
+
+        /** Reference SPI: version; the Maven {@code ArtifactVersion} type is blocked on this shim,
+         *  so the plain version string is exposed here. */
+        public String getVersion() {
+            return versionString;
+        }
+
+        /** Reference SPI: mod dependencies; not modelled in this runtime. */
+        public List<?> getDependencies() {
+            return List.of();
+        }
+
+        /** Reference SPI: bound Forge features; not modelled in this runtime. */
+        public List<?> getForgeFeatures() {
+            return List.of();
+        }
+
+        /** Reference SPI: mod properties map. */
+        public Map<String, Object> getModProperties() {
+            return Map.of();
+        }
+
+        /** Reference SPI: update URL; blocked {@code URL} type, empty here. */
+        public Optional<?> getUpdateURL() {
+            return Optional.empty();
+        }
+
+        /** Reference SPI: mod URL; blocked {@code URL} type, empty here. */
+        public Optional<?> getModURL() {
+            return Optional.empty();
+        }
+
+        /** Reference SPI: logo file path; empty here. */
+        public Optional<String> getLogoFile() {
+            return Optional.empty();
+        }
+
+        /** Reference SPI: logo blur flag; {@code false} here. */
+        public boolean getLogoBlur() {
+            return false;
+        }
+
+        /** Reference SPI: {@code IConfigurable} handle; blocked type, {@code null} here. */
+        public Object getConfig() {
+            return null;
         }
     }
 
@@ -233,6 +285,28 @@ public class ModContainer {
 
     public List<ModConfig> getConfigs() {
         return new ArrayList<>(configs);
+    }
+
+    /** Reflection-discovered annotations on this mod's subscriber methods (reference: scan-data annotations). */
+    public Set<ModList.AnnotationData> getScanAnnotations() {
+        return new LinkedHashSet<>(scanAnnotations);
+    }
+
+    /** Reflection-discovered classes belonging to this mod (reference: scan-data classes). */
+    public Set<ModList.ClassData> getScanClasses() {
+        return new LinkedHashSet<>(scanClasses);
+    }
+
+    void recordScanAnnotation(ModList.AnnotationData annotation) {
+        if (annotation != null) {
+            scanAnnotations.add(annotation);
+        }
+    }
+
+    void recordScanClass(ModList.ClassData classData) {
+        if (classData != null) {
+            scanClasses.add(classData);
+        }
     }
 
     /**

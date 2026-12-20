@@ -18,8 +18,11 @@
  */
 package net.minecraftforge.fml;
 
+import java.lang.annotation.ElementType;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -28,6 +31,8 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Stream;
+
+import net.minecraftforge.eventbus.api.SubscribeEvent;
 
 /** Minimal Forge ModList. Containers are registered when their mod class is instantiated. */
 public final class ModList {
@@ -64,6 +69,46 @@ public final class ModList {
             container.setDescription(metadata.description());
         }
         return container;
+    }
+
+    /**
+     * Reflection-scans the loaded mod class and records its scan-data entries: the class itself
+     * (with superclass / interfaces) and every {@code @SubscribeEvent} subscriber method
+     * (annotation type, method target, member name and annotation values). This mirrors the
+     * annotations/classes sets a real {@code ModFileScanData} carries after jar scanning; the
+     * Puzzle runtime discovers entries through loaded reflection rather than raw jar bytecode
+     * (no jar/bytecode scan pipeline is present in this runtime).
+     */
+    public static void scanModClass(String modId, Class<?> type) {
+        if (modId == null || type == null) {
+            return;
+        }
+        ModContainer container = MODS.get(modId);
+        if (container == null) {
+            return;
+        }
+        Set<String> interfaces = new LinkedHashSet<>();
+        for (Class<?> itf : type.getInterfaces()) {
+            interfaces.add(itf.getName());
+        }
+        String superName = type.getSuperclass() == null ? "" : type.getSuperclass().getName();
+        container.recordScanClass(new ClassData(type.getName(), superName, interfaces));
+
+        for (Class<?> current = type; current != null && current != Object.class;
+             current = current.getSuperclass()) {
+            for (Method method : current.getDeclaredMethods()) {
+                SubscribeEvent sub = method.getAnnotation(SubscribeEvent.class);
+                if (sub == null || method.getParameterCount() != 1) {
+                    continue;
+                }
+                Map<String, Object> annotationData = new LinkedHashMap<>();
+                annotationData.put("priority", sub.priority().name());
+                annotationData.put("receiveCanceled", sub.receiveCanceled());
+                container.recordScanAnnotation(new AnnotationData(
+                        SubscribeEvent.class.getName(), ElementType.METHOD, type.getName(),
+                        method.getName(), annotationData));
+            }
+        }
     }
 
     /** Plain metadata snapshot recorded by {@link #primeMetadata(String, String, String, String)}. */
@@ -157,10 +202,14 @@ public final class ModList {
      */
     public List<Object> getAllScanData() {
         List<ModFileInfoSnapshot> files = new ArrayList<>();
+        Set<AnnotationData> annotations = new LinkedHashSet<>();
+        Set<ClassData> classes = new LinkedHashSet<>();
         for (ModContainer container : MODS.values()) {
             files.add(toFileInfo(container));
+            annotations.addAll(container.getScanAnnotations());
+            classes.addAll(container.getScanClasses());
         }
-        return List.of(new ModFileScanDataSnapshot(Set.of(), Set.of(), files));
+        return List.of(new ModFileScanDataSnapshot(annotations, classes, files));
     }
 
     /** Iterates every registered mod file through the given consumer (real Forge iterates IModFiles). */
@@ -182,7 +231,9 @@ public final class ModList {
 
     /**
      * Lightweight snapshot of a real Forge {@code IModFileInfo}. The forgespi interface and its
-     * {@code IConfigurable} / language-loader types are deliberately not implemented here.
+     * {@code IConfigurable} / language-loader / {@code IModFile} types are not on this shim
+     * class path, so the record exposes the same accessor names as the reference SPI; the blocked
+     * handles ({@link #getFile()}, {@link #getConfig()}) return {@code null}.
      */
     public record ModFileInfoSnapshot(String moduleName, String versionString, String license,
             Map<String, Object> fileProperties, List<ModContainer.ModInfo> mods) {
@@ -206,11 +257,47 @@ public final class ModList {
         public Map<String, Object> getFileProperties() {
             return fileProperties;
         }
+
+        /** Reference SPI: required language loaders; not modelled in this runtime. */
+        public List<Object> requiredLanguageLoaders() {
+            return List.of();
+        }
+
+        /** Reference SPI: whether this mod file shows as a resource pack. */
+        public boolean showAsResourcePack() {
+            return false;
+        }
+
+        /** Reference SPI: whether this mod file shows as a data pack. */
+        public boolean showAsDataPack() {
+            return false;
+        }
+
+        /** Reference SPI: whether this mod file is client-side only. */
+        public boolean isClientSideOnly() {
+            return false;
+        }
+
+        /** Reference SPI: services used by this mod file. */
+        public List<String> usesServices() {
+            return List.of();
+        }
+
+        /** Reference SPI: owning {@code IModFile} handle; blocked type, {@code null} here. */
+        public Object getFile() {
+            return null;
+        }
+
+        /** Reference SPI: {@code IConfigurable} handle; blocked type, {@code null} here. */
+        public Object getConfig() {
+            return null;
+        }
     }
 
     /**
-     * Lightweight snapshot of a real Forge {@code ModFileScanData}. Annotation/class discovery is
-     * not performed by this runtime; the record keeps the reference scan-data structure.
+     * Lightweight snapshot of a real Forge {@code ModFileScanData}. Entries are populated from
+     * loaded-class reflection (see {@link #scanModClass(String, Class)}); raw jar-bytecode
+     * scanning is not present in this runtime.
      */
     public record ModFileScanDataSnapshot(Set<AnnotationData> annotations, Set<ClassData> classes,
             List<ModFileInfoSnapshot> modFiles) {
@@ -227,13 +314,50 @@ public final class ModList {
             return modFiles;
         }
 
-        /** One discovered annotation (reference: {@code ModFileScanData.AnnotationData}). */
-        public record AnnotationData(String annotationType, String targetType, String memberName,
-                                     String className) {
+        /** Reference SPI: language-loader targets. */
+        public Map<String, Object> getTargets() {
+            return Map.of();
+        }
+    }
+
+    /** One discovered annotation (reference: {@code ModFileScanData.AnnotationData}). */
+    public record AnnotationData(String annotationType, ElementType targetType, String className,
+            String memberName, Map<String, Object> annotationData) {
+
+        public String annotationType() {
+            return annotationType;
         }
 
-        /** One discovered class (reference: {@code ModFileScanData.ClassData}). */
-        public record ClassData(String className, String superclassName) {
+        public ElementType targetType() {
+            return targetType;
+        }
+
+        public String clazz() {
+            return className;
+        }
+
+        public String memberName() {
+            return memberName;
+        }
+
+        public Map<String, Object> annotationData() {
+            return annotationData;
+        }
+    }
+
+    /** One discovered class (reference: {@code ModFileScanData.ClassData}). */
+    public record ClassData(String className, String superclassName, Set<String> interfaces) {
+
+        public String clazz() {
+            return className;
+        }
+
+        public String parent() {
+            return superclassName;
+        }
+
+        public Set<String> interfaces() {
+            return interfaces;
         }
     }
 

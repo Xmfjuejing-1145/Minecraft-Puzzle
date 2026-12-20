@@ -483,3 +483,60 @@
   - **API 长尾与语义缺口**：Architectury 仅 starter slice（19 个 shim + 55 断言），事件总线桥接（`EventHandler.init()` 为空操作）、网络入站分发到接收器、注册表 staged→landing 回调回放及其余 API 面均未接，且无真实 1.21.1 Forge 渠道样本对照；Bookshelf 自定义 `Ingredient` 因 vanilla `Ingredient` 为 final/private 无法继承，仅表面建模；Forge 能量（`IEnergyStorage` / `EnergyStorage` / `EmptyEnergyStorage`）无存档/网络同步/第三方能量桥接，世界级 capability 查询语义不完整；`FluidUtil` 无世界或方块实体查询（`getFluidHandler(Level, BlockPos, Direction)`）、无 `tryPickUpFluid`/`tryPlaceFluid`/方块替换链路/桶音效/逐栈能力副本；`ItemStackHandler` 仅 standalone NBT 快照回填，无玩家背包 `ITEM_HANDLER` 查找与 `giveItemToPlayer` 溢出收纳；`EventBusEngine` / `IEventListenerFactory` 插件式 ASM 装配未建（shim 用反射 / MethodHandle），`Event.getListenerList()` / `ListenerList` 内部注册表未暴露，`@HasResult` 不跨监听器合并，异常后派发策略与真实 eventbus 不同（shim 单监听器隔离继续派发），`shutdown()`/`start()` 状态机未挂接 FML 生命周期；其余形状桩/未接触发点（`RegisterClientCommandsEvent`、`ModList`/`ModContainer` SPI 占位、`RegisterEvent.getForgeRegistry()` 为 null、`AttachCapabilitiesEvent` 通用派发不完整、`ScreenEvent.Opening`/`GatherComponents` 回写限制）见 `docs/FORGE_COMPAT.md` §7.2–§7.5。
   - **样本口径与客户端专属入口**：`CoordinatesDisplay` 未在代码中被显式标为 client-only skip；round12 的 skipped 归类（场景 B）依赖失败链归因（`ClientOnlyClassGuard.clientOnlyFailureReason`）与 BoxLib `ClientUtils.getConfigFolder()` 配置目录回退，而非静态 client-only 标记（静态「引用即跳过」会误伤 `dynamic-fps` 类混合模组）；`ClientUtils.getClient()` 真实客户端实例仍未提供。`BuildGuide` / `outerjardemo` / `wthit` 3 个 success 样本 `constructed=false`，说明入口构造未被生命周期标记确认（`level1_constructed` 16/23）；`Bookshelf` 日志仍保留其自身 mixin quarantine / accessor `IllegalClassLoadError` 非阻塞告警。
   - **JarJar / AT / 其他**：`outerjardemo` 仅验证到进世界（`constructed=false`），JarJar 嵌套路径边界待更多真实样本；`AccessTransformer` 的 `parseAt` 已接 `AtSrgMapper`，但 `private`/`private-f` 只读不宽化、无映射 SRG 条目无法命中（仅日志提示）。
+
+## 25. 2026-12-20 晚 Forge 残余收尾（round13）
+
+> 触发：继续做 Forge 剩余 / 残留任务（`docs/FORGE_COMPAT.md` §7.8、HANDOVER §24.4）。本轮只做纯 shim / compat 的残余收尾，**未重跑 Tier B 矩阵与 conformance**（矩阵口径仍为 round12）。
+
+### 25.1 本轮落地（3 条工作流，+50 条自测断言）
+
+- **物品 / 背包（W2-12 余项）**：
+  - 新增 `forge-shim/src/net/minecraftforge/items/wrapper/InvWrapper.java`（`Container` ↔ `IItemHandlerModifiable`：模拟/提交、同栈先补、槽位上限与溢出返回、越界校验、`setChanged`）与 `PlayerMainInvWrapper.java`（仅 36 个主背包槽，不含盔甲/副手；另有包内 `Inventory` 构造供自测，公共构造为 `(Player)`）。
+  - `forge-shim/src/net/minecraftforge/items/ItemHandlerHelper.java`：`giveItemToPlayer(Player, ItemStack[, int])` 由 no-op 改为实装——优先玩家对象上已 attach 的 `ITEM_HANDLER` provider，否则回退 `PlayerMainInvWrapper`，`insertItemStacked` 后残留走 `player.drop(remainder, false)`。
+  - 自测 `PlatformForgeFluidItemHandlerSelfTest` 158 → 192（H 段 23 条：包装器插入/抽取/模拟/上限/越界、`PlayerMainInvWrapper` 36 槽、Unsafe 分配 `ServerPlayer` + 注入 `Inventory` 的 `giveItemToPlayer` 无溢出路径与 attached provider 优先路径；I 段 11 条：世界级查询）。
+- **世界级 capability 查询（W2-12 余项）**：
+  - `forge-shim/src/net/minecraftforge/impl/CapabilityAttachBridge.java`：新增 `resolveAt(Object level, Object pos, Capability<T>, Direction)`（反射 `level.getBlockEntity(BlockPos)` → 对象级 `resolve`；空参/缺方法/抛异常均降级 empty 并隔离）。
+  - `src/main/java/dev/puzzle/compat/CapabilityMethodCompat.java`：仅对 `Level` 追加 3 参 `getCapability(Capability, BlockPos, Direction)` 注入（委托 `resolveAt`，描述符常量 `GET_CAPABILITY_AT_DESC`）；2 参注入行为不变、幂等。
+  - `forge-shim/src/net/minecraftforge/fluids/FluidUtil.java`：`getFluidHandler(Level, BlockPos, Direction)` 走 `resolveAt`；`interactWithFluidHandler(player, hand, level, pos, side)` 解析位置处理器后委托裸处理器重载。
+  - 自测 `PlatformForgeFamilyAttachmentSelfTest` 122 → 128（Level 字节码注入含 2 参 + 3 参、幂等、Entity 不注入 3 参、`resolveAt` 签名）。
+- **Architectury common 事件桥（W2-2 余项）**：
+  - 新增 `neoforge-shim/src/dev/architectury/event/events/common/LifecycleEvent.java`、`PlayerEvent.java`、`TickEvent.java`（字段与嵌套监听器接口按 `architectury-13.0.8-neoforge.jar` javap 对齐）。
+  - `neoforge-shim/src/dev/architectury/event/EventHandler.java`：`init()` 由 no-op 改为幂等订阅 `MinecraftForge.EVENT_BUS`，映射 Forge `ServerAboutToStart/Starting/Started/Stopping/StoppedEvent`、`ServerTickEvent`、`LevelTickEvent`（仅 `ServerLevel`）、`PlayerTickEvent`、`PlayerLoggedIn/OutEvent` 到 Architectury `LifecycleEvent`（服务器五态）/ `TickEvent`（`SERVER_*`、`SERVER_LEVEL_*`、`PLAYER_*`）/ `PlayerEvent`（`PLAYER_JOIN/QUIT`）。
+  - 自测 `ArchitecturySupportSelfTest` 55 → 65（init 幂等不重复订阅、生命周期三态与启停、server tick、player tick、join/quit 带 `ServerPlayer` 引用）。
+- **文档核对（不改代码）**：`javap -c eventbus-6.2.33.jar net.minecraftforge.eventbus.EventBus#post` 确认真实总线按序调用监听器后只返回 `isCanceled()`，不调用 `hasResult()` / `getResult()` —— `@HasResult` 跨监听器合并本就不存在，撤销 §7.8 该条；`RegisterEvent.getForgeRegistry()` 现已返回非空视图、`ModContainer.getModInfo()/getOwningFile()` 已返回快照记录，§7.8 旧表述一并更正。
+
+### 25.2 门禁
+
+- `./build.sh` → **EXIT 0**
+- `./tools/kernel_gate.sh` → **EXIT 0，961 → 1011 checks / 0 failed**（分项：pipeline 36、patch-rules 35、mapping 44、family 169、at-srg 34、registry 108、attachment 128、network 44、payload-channel 41、config 33、config-socket 13、reload-listeners 4、fluid-item-handler 192、eventbus-semantics 28、architectury-support 65、client-only-guard 14、bookshelf-shim 23）
+- `./pdt audit` → **EXIT 0，0 problems**
+- `./pdt issues --fail-on P0`：P0=0；仍读到 `run-test/crash-reports/` 里 2 条 2026-12-18 历史 CrashReport（P1，本轮之前即存在，未清理、无新增）。
+- 未跑：Tier B 矩阵（本轮无加载器/进服路径改动）、conformance。
+
+### 25.3 改动文件
+
+| 文件 | 类别 |
+|---|---|
+| `forge-shim/src/net/minecraftforge/items/wrapper/InvWrapper.java` | 新增 |
+| `forge-shim/src/net/minecraftforge/items/wrapper/PlayerMainInvWrapper.java` | 新增 |
+| `forge-shim/src/net/minecraftforge/items/ItemHandlerHelper.java` | 修改（`giveItemToPlayer` 实装） |
+| `forge-shim/src/net/minecraftforge/impl/CapabilityAttachBridge.java` | 修改（`resolveAt`） |
+| `forge-shim/src/net/minecraftforge/fluids/FluidUtil.java` | 修改（世界查询 + 交互） |
+| `src/main/java/dev/puzzle/compat/CapabilityMethodCompat.java` | 修改（Level 3 参注入） |
+| `neoforge-shim/src/dev/architectury/event/EventHandler.java` | 修改（common 桥） |
+| `neoforge-shim/src/dev/architectury/event/EventFactory.java` | 修改（javadoc） |
+| `neoforge-shim/src/dev/architectury/event/events/common/{LifecycleEvent,PlayerEvent,TickEvent}.java` | 新增 |
+| `tools/kernel_selftest/PlatformForgeFluidItemHandlerSelfTest.java` / `PlatformForgeFamilyAttachmentSelfTest.java` / `ArchitecturySupportSelfTest.java` | 修改（+50 断言） |
+| `docs/FORGE_COMPAT.md`（§7.8）/ `docs/HANDOVER.md`（§25） | 文档 |
+
+### 25.4 残余缺口与诚实限制（round13 后，与 FORGE_COMPAT §7.8 对齐）
+
+- **真实玩家进服交互 / 真实 Netty 管线未验证**；网络与配置同步自测仍是家族中性 loopback TCP，不是真实 Netty 场景。
+- **客户端运行期矩阵未建立**；round12 仅专用服务端 23 样本，`success` 不代表客户端渲染或交互已验证。
+- **Architectury（32 shim 类 / 65 断言）**：common 事件桥只覆盖生命周期五态、服务器/服务器 level/玩家 tick、`PLAYER_JOIN/QUIT`；其余 common 事件（命令、聊天、方块、实体、交互、爆炸、战利品、区块数据）、客户端事件、其余 `PlayerEvent` 字段未声明/未桥接；`SERVER_LEVEL_LOAD/UNLOAD/SAVE` 与 `SETUP` 字段已声明但不自动发布；`EventFactory.attachToForge*`、网络入站分发到接收器、注册表 staged→landing 回调回放未接。
+- **能量**：仅内存与 NBT 往返，无存档/网络同步/第三方桥接；世界级查询已接 block entity 路径，但无 chunk/世界级 provider、无 `IForgeBlockGetter`，3 参注入仅字节码级验证（未在真实世界实跑）。
+- **FluidUtil**：容器↔tank 子集 + 世界查询 + 交互委托；`tryPickUpFluid`/`tryPlaceFluid`/方块替换/`destroyBlockOnFluidPlacement`/桶音效/逐栈能力副本未接；`interactWithFluidHandler` 玩家背包仍只走手持栈。
+- **物品/背包**：`InvWrapper`/`PlayerMainInvWrapper`/`giveItemToPlayer` 实装；玩家对象不会自动挂 `ITEM_HANDLER`（仅在 mod 自行 attach provider 时命中）；`InvWrapper` 无 `INBTSerializable`；`PlayerMainInvWrapper` 不广播容器菜单/不发 `PlayerContainerEvent`；溢出 `player.drop` 路径未在真实服务端实跑；`ItemStackHandler` 仍只有 NBT 快照回填。
+- **EventBus**：`@HasResult` 跨监听器合并已证伪并撤销；`EventBusEngine`/`IEventListenerFactory` ASM 装配、`Event.getListenerList()`/`ListenerList`、真实异常策略（回调后重抛，shim 默认隔离继续）、`shutdown()/start()` FML 生命周期挂接仍缺。
+- **其他形状桩**：`RegisterClientCommandsEvent`、`AttachCapabilitiesEvent` 通用派发、`ScreenEvent.Opening`/`GatherComponents` 回写；`ModList.getModFiles()/getModFileById()/getAllScanData()/forEachModFile()/applyForEachModFile()` 仍为形状桩，`getMods()` 返回 `List<ModContainer>`。
+- **样本口径 / JarJar / AT**：同 §24.4（`CoordinatesDisplay` 靠失败链归因跳过、`ClientUtils.getClient()` 未提供、3 个 success 样本 `constructed=false`；AT `private`/`private-f` 不宽化、无映射 SRG 仅日志）。

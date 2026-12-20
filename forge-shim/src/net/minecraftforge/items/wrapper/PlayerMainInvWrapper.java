@@ -15,10 +15,14 @@
  * limitations under the License.
  *
  * WIP / experimental: this project is incomplete; do not use for daily play.
- */package net.minecraftforge.items.wrapper;
+ */
+package net.minecraftforge.items.wrapper;
 
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.Level;
 
 /**
  * Forge 1.21.1 {@code net.minecraftforge.items.wrapper.PlayerMainInvWrapper}: {@link InvWrapper}
@@ -29,16 +33,19 @@ import net.minecraft.world.entity.player.Player;
  * capability provider has been attached to the player object (see
  * {@link net.minecraftforge.items.ItemHandlerHelper#giveItemToPlayer}).</p>
  *
- * <p><b>诚实限制</b>：Forge 在插入/抽取后会通过玩家容器菜单广播变更并触发
- * {@code PlayerContainerEvent}；本 lane 只调用 {@link Inventory#setChanged()} 标记变更，不广播菜单、
- * 不发容器事件。</p>
+ * <p>After a real insert the reference Forge broadcasts the change through the player's container
+ * menu (server: {@code containerMenu.broadcastChanges()}; client: the slot stack's pickup pop
+ * timer is refreshed). {@code PlayerContainerEvent} firing is still not modeled in this lane.</p>
  */
 public class PlayerMainInvWrapper extends InvWrapper {
 
+    private final Inventory inventoryPlayer;
+    private Player player;
     private final int mainSize;
 
     public PlayerMainInvWrapper(Player player) {
         this(player.getInventory());
+        this.player = player;
     }
 
     /**
@@ -47,6 +54,8 @@ public class PlayerMainInvWrapper extends InvWrapper {
      */
     PlayerMainInvWrapper(Inventory inventory) {
         super(inventory);
+        this.inventoryPlayer = inventory;
+        this.player = inventory.player;
         this.mainSize = inventory.items.size();
     }
 
@@ -58,5 +67,22 @@ public class PlayerMainInvWrapper extends InvWrapper {
     @Override
     public int getSlotLimit(int slot) {
         return Math.min(64, getInv().getMaxStackSize());
+    }
+
+    @Override
+    public ItemStack insertItem(int slot, ItemStack stack, boolean simulate) {
+        ItemStack remainder = super.insertItem(slot, stack, simulate);
+        if (!simulate && remainder.getCount() != stack.getCount()) {
+            ItemStack inSlot = getStackInSlot(slot);
+            if (!inSlot.isEmpty() && player != null) {
+                Level level = player.level();
+                if (level != null && level.isClientSide()) {
+                    inSlot.setPopTime(5);
+                } else if (player instanceof ServerPlayer serverPlayer && serverPlayer.containerMenu != null) {
+                    serverPlayer.containerMenu.broadcastChanges();
+                }
+            }
+        }
+        return remainder;
     }
 }

@@ -16,18 +16,42 @@
  *
  * WIP / experimental: this project is incomplete; do not use for daily play.
  */
+import com.mojang.authlib.GameProfile;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.SharedConstants;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.alchemy.PotionBrewing;
+import net.minecraft.world.item.crafting.RecipeManager;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.entity.LevelEntityGetter;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
+import net.minecraft.world.level.saveddata.maps.MapId;
+import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
+import net.minecraft.world.scores.Scoreboard;
+import net.minecraft.world.TickRateManager;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundSource;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraftforge.common.capabilities.Capability;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
@@ -35,6 +59,7 @@ import net.minecraftforge.common.capabilities.ICapabilityProvider;
 import net.minecraftforge.common.util.LazyOptional;
 import net.minecraftforge.event.AttachCapabilitiesEvent;
 import net.minecraftforge.impl.CapabilityAttachBridge;
+import dev.puzzle.platform.forge.family.attachment.AttachmentService;
 import net.minecraftforge.energy.EnergyStorage;
 import net.minecraftforge.energy.EmptyEnergyStorage;
 import net.minecraftforge.energy.IEnergyStorage;
@@ -45,6 +70,7 @@ import net.minecraftforge.fluids.FluidUtil;
 import net.minecraftforge.fluids.capability.IFluidHandler;
 import net.minecraftforge.fluids.capability.IFluidHandlerItem;
 import net.minecraftforge.fluids.capability.templates.FluidTank;
+import net.minecraftforge.fluids.capability.wrappers.BlockFluidHandler;
 import net.minecraftforge.items.IItemHandler;
 import net.minecraftforge.items.ItemHandlerHelper;
 import net.minecraftforge.items.ItemStackHandler;
@@ -66,7 +92,7 @@ public final class PlatformForgeFluidItemHandlerSelfTest {
         }
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         System.out.println("[platform-forge-fluid-item-handler] Forge fluid/item handler self-test");
 
         // Vanilla registries are not populated in the standalone harness; detect the game
@@ -85,6 +111,11 @@ public final class PlatformForgeFluidItemHandlerSelfTest {
         verifyCapabilityWiring();
         verifyInventoryWrappers();
         verifyWorldFluidLookup();
+        verifyInvWrapperNbt();
+        verifyPlayerMainInvBroadcast();
+        verifyPlayerAutoAttach();
+        verifyOverflowDrop();
+        verifyFluidPlacePickupGuards();
 
         System.out.println("[platform-forge-fluid-item-handler] " + passed + " passed, " + failed + " failed");
         if (failed > 0) {
@@ -725,25 +756,197 @@ public final class PlatformForgeFluidItemHandlerSelfTest {
         check("giveItemToPlayer tolerates null player / empty stack", true);
     }
 
-    private static InvWrapper newPlayerMainWrapper(Inventory inventory) throws Exception {
+    private static PlayerMainInvWrapper newPlayerMainWrapper(Inventory inventory) throws Exception {
         java.lang.reflect.Constructor<PlayerMainInvWrapper> ctor =
                 PlayerMainInvWrapper.class.getDeclaredConstructor(Inventory.class);
         ctor.setAccessible(true);
         return ctor.newInstance(inventory);
     }
 
-    /** Allocate a ServerPlayer without running constructors and inject the given inventory. */
+    /**
+     * Allocate a ServerPlayer without running constructors and inject the given inventory. The
+     * {@code Inventory.player} back-reference is wired reflectively; stale attachments left by an
+     * earlier test are cleared because {@code Entity} equality is keyed on the (zero) entity id
+     * assigned by the unsafe allocation, so the family service sees a single shared owner.
+     */
     private static Player fakePlayer(Inventory inventory) throws Exception {
+        Player player = (Player) unsafeAllocate(net.minecraft.server.level.ServerPlayer.class);
+        setField(player, Player.class, "inventory", inventory);
+        setField(inventory, Inventory.class, "player", player);
+        AttachmentService.global().clear(player);
+        return player;
+    }
+
+    private static Object unsafeAllocate(Class<?> type) throws Exception {
         Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
         java.lang.reflect.Field theUnsafe = unsafeClass.getDeclaredField("theUnsafe");
         theUnsafe.setAccessible(true);
         Object unsafe = theUnsafe.get(null);
         java.lang.reflect.Method allocateInstance = unsafeClass.getMethod("allocateInstance", Class.class);
-        Player player = (Player) allocateInstance.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
-        java.lang.reflect.Field inventoryField = Player.class.getDeclaredField("inventory");
-        inventoryField.setAccessible(true);
-        inventoryField.set(player, inventory);
+        return allocateInstance.invoke(unsafe, type);
+    }
+
+    private static void setField(Object target, Class<?> declaring, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = declaring.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    // ===================== Round14-B: InvWrapper NBT round-trip =====================
+
+    private static void verifyInvWrapperNbt() throws Exception {
+        RegistryAccess registries = RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        Inventory source = new Inventory(null);
+        InvWrapper wrapper = new InvWrapper(source);
+        wrapper.insertItem(0, new ItemStack(Items.DIRT, 10), false);
+        wrapper.insertItem(1, new ItemStack(Items.STONE, 16), false);
+
+        CompoundTag nbt = wrapper.serializeNBT(registries);
+        check("InvWrapper NBT records item list", nbt.contains("Items"));
+
+        Inventory target = new Inventory(null);
+        InvWrapper restored = new InvWrapper(target);
+        restored.deserializeNBT(registries, nbt);
+        check("InvWrapper NBT restores slot 0 item", restored.getStackInSlot(0).is(Items.DIRT));
+        check("InvWrapper NBT restores slot 0 count", restored.getStackInSlot(0).getCount() == 10);
+        check("InvWrapper NBT restores slot 1 item", restored.getStackInSlot(1).is(Items.STONE));
+        check("InvWrapper NBT restores slot 1 count", restored.getStackInSlot(1).getCount() == 16);
+        check("InvWrapper NBT leaves empty slot 2 empty", restored.getStackInSlot(2).isEmpty());
+
+        // Stale stacks in slots absent from the tag come back empty.
+        Inventory stale = new Inventory(null);
+        InvWrapper staleWrapper = new InvWrapper(stale);
+        staleWrapper.setStackInSlot(3, new ItemStack(Items.APPLE, 5));
+        staleWrapper.deserializeNBT(registries, nbt);
+        check("InvWrapper NBT clears stale slot 3", staleWrapper.getStackInSlot(3).isEmpty());
+    }
+
+    // ===================== Round14-B: PlayerMainInvWrapper menu broadcast =====================
+
+    static final class RecordingMenu extends AbstractContainerMenu {
+        int broadcasts;
+
+        RecordingMenu() {
+            super(null, 0);
+        }
+
+        @Override
+        public ItemStack quickMoveStack(Player player, int index) {
+            return ItemStack.EMPTY;
+        }
+
+        @Override
+        public boolean stillValid(Player player) {
+            return true;
+        }
+
+        @Override
+        public void broadcastChanges() {
+            broadcasts++;
+        }
+    }
+
+    private static void verifyPlayerMainInvBroadcast() throws Exception {
+        Inventory inv = new Inventory(null);
+        Player player = fakePlayer(inv);
+        RecordingMenu menu = new RecordingMenu();
+        setField(player, Player.class, "containerMenu", menu);
+
+        PlayerMainInvWrapper main = newPlayerMainWrapper(inv);
+        main.insertItem(0, new ItemStack(Items.DIRT, 10), false);
+        check("server insert broadcasts the container menu", menu.broadcasts == 1);
+
+        main.insertItem(0, new ItemStack(Items.DIRT, 5), true);
+        check("simulate insert does not broadcast", menu.broadcasts == 1);
+    }
+
+    // ===================== Round14-B: player fallback ITEM_HANDLER auto-attach =====================
+
+    private static void verifyPlayerAutoAttach() throws Exception {
+        Inventory inv = new Inventory(null);
+        Player player = fakePlayer(inv);
+        CapabilityAttachBridge.onEntity(player);
+
+        LazyOptional<IItemHandler> resolved =
+                CapabilityAttachBridge.resolve(player, ForgeCapabilities.ITEM_HANDLER, null);
+        check("auto-attached player exposes ITEM_HANDLER", resolved.isPresent());
+        IItemHandler handler = resolved.resolve();
+        ItemStack remainderAuto = handler.insertItem(0, new ItemStack(Items.DIRT, 20), false);
+        check("resolved handler accepts the whole stack", remainderAuto.isEmpty());
+        check("resolved player handler writes into the main inventory", inv.getItem(0).getCount() == 20);
+        check("fallback handler is the main-inventory wrapper",
+                handler instanceof PlayerMainInvWrapper);
+    }
+
+    // ===================== Round14-B: giveItemToPlayer overflow drop =====================
+
+    static final class RecordingPlayer extends ServerPlayer {
+        List<ItemStack> dropped;
+
+        RecordingPlayer() {
+            super(null, null, new GameProfile(UUID.randomUUID(), "probe"), null);
+        }
+
+        @Override
+        public ItemEntity drop(ItemStack stack, boolean addToExisting) {
+            dropped.add(stack);
+            return null;
+        }
+    }
+
+    private static RecordingPlayer allocateRecordingPlayer() throws Exception {
+        RecordingPlayer player = (RecordingPlayer) unsafeAllocate(RecordingPlayer.class);
+        Inventory inventory = new Inventory(null);
+        setField(player, Player.class, "inventory", inventory);
+        setField(inventory, Inventory.class, "player", player);
+        setField(player, RecordingPlayer.class, "dropped", new ArrayList<ItemStack>());
+        // Unsafe-allocated entities share the family attachment owner by zero entity id; clear the
+        // leftover provider from an earlier test so the give path reaches the inventory fallback.
+        AttachmentService.global().clear(player);
         return player;
+    }
+
+    private static void verifyOverflowDrop() throws Exception {
+        RecordingPlayer player = allocateRecordingPlayer();
+        Inventory inv = player.getInventory();
+        for (int slot = 0; slot < 36; slot++) {
+            inv.setItem(slot, new ItemStack(Items.DIRT, 64));
+        }
+        ItemHandlerHelper.giveItemToPlayer(player, new ItemStack(Items.DIRT, 30));
+        check("overflow drops one remainder stack", player.dropped.size() == 1);
+        check("overflow remainder carries the refused count", player.dropped.get(0).getCount() == 30);
+        check("overflow remainder matches the given item", player.dropped.get(0).is(Items.DIRT));
+
+        RecordingPlayer fresh = allocateRecordingPlayer();
+        ItemHandlerHelper.giveItemToPlayer(fresh, new ItemStack(Items.DIRT, 10));
+        check("fitting give does not drop", fresh.dropped.isEmpty());
+        check("fitting give fills the first inventory slot", fresh.getInventory().getItem(0).getCount() == 10);
+    }
+
+    // ===================== Round14-B: fluid pickup / placement guards =====================
+
+    private static void verifyFluidPlacePickupGuards() throws Exception {
+        BlockPos pos = new BlockPos(4, 64, 8);
+        Inventory inv = new Inventory(null);
+        Player player = fakePlayer(inv);
+        FluidTank tank = new FluidTank(1000);
+        IFluidHandler nullHandler = null;
+
+        check("pickup with empty container fails",
+                !FluidUtil.tryPickUpFluid(new ItemStack(Items.BUCKET), player, null, pos, Direction.UP).isSuccess());
+        check("pickup with null player fails",
+                !FluidUtil.tryPickUpFluid(new ItemStack(Items.BUCKET), null, null, pos, Direction.UP).isSuccess());
+
+        check("place with null level fails",
+                !FluidUtil.tryPlaceFluid(player, null, InteractionHand.MAIN_HAND, pos, tank,
+                        new FluidStack(Fluids.WATER, 1000)));
+        check("place with null hand fails",
+                !FluidUtil.tryPlaceFluid(player, null, null, pos, tank, new FluidStack(Fluids.WATER, 1000)));
+        check("place with empty fluid fails",
+                !FluidUtil.tryPlaceFluid(player, null, InteractionHand.MAIN_HAND, pos, tank, FluidStack.EMPTY));
+        check("place with null handler fails",
+                !FluidUtil.tryPlaceFluid(player, null, InteractionHand.MAIN_HAND, pos, nullHandler,
+                        new FluidStack(Fluids.WATER, 1000)));
     }
 
     // ===================== I. world-level capability lookup (round13) =====================

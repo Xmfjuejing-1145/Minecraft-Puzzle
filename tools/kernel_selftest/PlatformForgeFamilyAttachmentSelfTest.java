@@ -24,6 +24,7 @@ import dev.puzzle.platform.forge.family.attachment.AttachmentSyncService;
 import net.minecraftforge.impl.CapabilityAttachBridge;
 import net.minecraftforge.common.capabilities.Capability;
 import net.minecraftforge.common.capabilities.CapabilityManager;
+import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.common.capabilities.ICapabilityProvider;
 import net.minecraftforge.common.capabilities.RegisterCapabilitiesEvent;
 import net.minecraftforge.common.util.LazyOptional;
@@ -34,8 +35,12 @@ import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraftforge.items.IItemHandler;
+import net.minecraftforge.items.wrapper.PlayerMainInvWrapper;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -82,7 +87,7 @@ public final class PlatformForgeFamilyAttachmentSelfTest {
         }
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         System.out.println("[platform-forge-family-attachment] P4 stage E self-test");
 
         verifyAttachmentService();
@@ -100,6 +105,7 @@ public final class PlatformForgeFamilyAttachmentSelfTest {
         verifyNbtPersistence();
         verifyExtendedDetachTargets();
         verifyCodecShapes();
+        verifyPlayerFallbackItemHandler();
 
         System.out.println("[platform-forge-family-attachment] " + passed + " passed, " + failed + " failed");
         if (failed > 0) {
@@ -821,6 +827,72 @@ public final class PlatformForgeFamilyAttachmentSelfTest {
         }
         svc.clear(owner);
         svc.clear(restored);
+    }
+
+    // ===================== Q. player fallback ITEM_HANDLER auto-attach (round14-B) =====================
+
+    private static void verifyPlayerFallbackItemHandler() throws Exception {
+        Inventory inventory = new Inventory(null);
+        Player player = allocateProbePlayer(inventory);
+
+        CapabilityAttachBridge.onEntity(player);
+
+        List<Entry> entries = AttachmentService.global().entries(player);
+        check("player auto-attach records one fallback provider", entries.size() == 1);
+        check("fallback attachment key marks the forge item handler",
+                "forge:item_handler".equals(entries.get(0).key()));
+        check("fallback provider is an ICapabilityProvider",
+                entries.get(0).value() instanceof ICapabilityProvider);
+
+        LazyOptional<IItemHandler> resolved =
+                CapabilityAttachBridge.resolve(player, ForgeCapabilities.ITEM_HANDLER, null);
+        check("fallback provider resolves ITEM_HANDLER", resolved.isPresent());
+        check("resolved handler is the main-inventory wrapper",
+                resolved.resolve() instanceof PlayerMainInvWrapper);
+
+        // Re-running the entity creation hook must not attach a second fallback provider.
+        CapabilityAttachBridge.onEntity(player);
+        check("auto-attach is idempotent for the fallback provider",
+                AttachmentService.global().entries(player).size() == 1);
+
+        // The fallback provider declines an unrelated capability token.
+        ICapabilityProvider fallback = (ICapabilityProvider) entries.get(0).value();
+        Capability<String> unrelated =
+                CapabilityManager.register(String.class, "probe:unrelated-item-handler", fallback);
+        check("fallback provider declines an unrelated token",
+                !CapabilityManager.resolve(fallback, unrelated, null).isPresent());
+
+        AttachmentService.global().clear(player);
+    }
+
+    /**
+     * Allocate a ServerPlayer without running constructors, inject the inventory and wire the
+     * {@code Inventory.player} back-reference. Stale attachments from an earlier probe are cleared
+     * because {@code Entity} equality is keyed on the zero entity id assigned by the unsafe
+     * allocation, so the family service sees a single shared owner.
+     */
+    private static Player allocateProbePlayer(Inventory inventory) throws Exception {
+        Player player = (Player) unsafeAllocate(net.minecraft.server.level.ServerPlayer.class);
+        setField(player, Player.class, "inventory", inventory);
+        setField(inventory, Inventory.class, "player", player);
+        AttachmentService.global().clear(player);
+        return player;
+    }
+
+    private static Object unsafeAllocate(Class<?> type) throws Exception {
+        Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
+        java.lang.reflect.Field theUnsafe = unsafeClass.getDeclaredField("theUnsafe");
+        theUnsafe.setAccessible(true);
+        Object unsafe = theUnsafe.get(null);
+        java.lang.reflect.Method allocateInstance = unsafeClass.getMethod("allocateInstance", Class.class);
+        return allocateInstance.invoke(unsafe, type);
+    }
+
+    private static void setField(Object target, Class<?> declaring, String name, Object value)
+            throws Exception {
+        java.lang.reflect.Field field = declaring.getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
     }
 
     private static boolean rejectsMutation(Runnable mutation) {

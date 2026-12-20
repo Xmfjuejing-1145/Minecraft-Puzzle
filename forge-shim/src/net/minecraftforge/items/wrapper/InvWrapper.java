@@ -15,10 +15,15 @@
  * limitations under the License.
  *
  * WIP / experimental: this project is incomplete; do not use for daily play.
- */package net.minecraftforge.items.wrapper;
+ */
+package net.minecraftforge.items.wrapper;
 
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.world.Container;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.common.util.INBTSerializable;
 import net.minecraftforge.items.IItemHandlerModifiable;
 import net.minecraftforge.items.ItemHandlerHelper;
 
@@ -32,11 +37,11 @@ import net.minecraftforge.items.ItemHandlerHelper;
  * {@code amount} (capped at the slot stack's max size) and reports the extracted stack. Both honour
  * {@code simulate}. Mutating calls mark the container changed.</p>
  *
- * <p><b>诚实限制</b>：Forge 的 {@code InvWrapper} 还实现了 {@code INBTSerializable<CompoundTag>}
- * （经 {@code Container.save/load} 的 NBT 往返）；该接口在本 lane 的 shim 中未建，因此 NBT 序列化
- * 不在本类实现范围，需要 NBT 往返的调用方直接使用 {@link Container#save} / {@link Container#load}。</p>
+ * <p>NBT round-trip: every non-empty slot is persisted under {@code Items} with its {@code Slot} and
+ * {@code Stack}; deserialization clears the previous contents first so slots absent from the tag
+ * come back empty.</p>
  */
-public class InvWrapper implements IItemHandlerModifiable {
+public class InvWrapper implements IItemHandlerModifiable, INBTSerializable<CompoundTag> {
 
     private final Container inv;
 
@@ -159,5 +164,45 @@ public class InvWrapper implements IItemHandlerModifiable {
             throw new RuntimeException("Slot " + slot + " not in valid range - [0," + getSlots() + ")");
         }
         return slot;
+    }
+
+    @Override
+    public CompoundTag serializeNBT(HolderLookup.Provider registries) {
+        CompoundTag root = new CompoundTag();
+        ListTag items = new ListTag();
+        for (int slot = 0; slot < getSlots(); slot++) {
+            ItemStack stack = getStackInSlot(slot);
+            if (stack.isEmpty()) {
+                continue;
+            }
+            CompoundTag entry = new CompoundTag();
+            entry.putInt("Slot", slot);
+            entry.put("Stack", stack.save(registries, new CompoundTag()));
+            items.add(entry);
+        }
+        root.put("Items", items);
+        return root;
+    }
+
+    @Override
+    public void deserializeNBT(HolderLookup.Provider registries, CompoundTag tag) {
+        if (tag == null) {
+            return;
+        }
+        // The saved list is the authoritative snapshot: clear slots first so slots absent from the
+        // tag come back empty (matches the vanilla ContainerHelper load semantics).
+        for (int slot = 0; slot < getSlots(); slot++) {
+            inv.setItem(slot, ItemStack.EMPTY);
+        }
+        ListTag items = tag.getList("Items", CompoundTag.TAG_COMPOUND);
+        for (int i = 0; i < items.size(); i++) {
+            CompoundTag entry = items.getCompound(i);
+            int slot = entry.getInt("Slot");
+            if (slot < 0 || slot >= getSlots()) {
+                continue;
+            }
+            inv.setItem(slot, ItemStack.parseOptional(registries, entry.getCompound("Stack")));
+        }
+        inv.setChanged();
     }
 }

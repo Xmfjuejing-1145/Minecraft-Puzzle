@@ -26,6 +26,7 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.common.capabilities.Capability;
@@ -83,6 +84,9 @@ public final class CapabilityAttachBridge {
     /** CompoundTag subtag holding the owner's attachment snapshot on save / load. */
     public static final String ATTACHMENTS_KEY = "puzzle:attachments";
 
+    /** Attachment key for the player's fallback {@code ITEM_HANDLER} provider. */
+    private static final String PLAYER_ITEM_HANDLER_KEY = "forge:item_handler";
+
     /** Per-owner detach listeners registered through {@link AttachCapabilitiesEvent#addListener}. */
     private static final Map<Object, List<Runnable>> DETACH_LISTENERS = new ConcurrentHashMap<>();
 
@@ -124,6 +128,20 @@ public final class CapabilityAttachBridge {
     /** Called at the tail of the Entity constructor. */
     public static void onEntity(Object entity) {
         fire(entity);
+        if (entity instanceof Player player) {
+            attachPlayerItemHandler(player);
+        }
+    }
+
+    /**
+     * Attach the player's fallback {@code ITEM_HANDLER} provider after the attach event has fired,
+     * so a provider a mod attached through the event remains first in resolution order and wins.
+     */
+    private static void attachPlayerItemHandler(Player player) {
+        if (AttachmentService.global().has(player, PLAYER_ITEM_HANDLER_KEY)) {
+            return;
+        }
+        AttachmentService.global().attach(player, PLAYER_ITEM_HANDLER_KEY, new PlayerItemHandlerProvider(player));
     }
 
     /** Called at the tail of the BlockEntity constructor. */

@@ -32,9 +32,10 @@ import java.util.function.Function;
  *
  * <p>Shape follows Architectury 13.x {@code dev.architectury.event.EventFactory}. The listener list
  * is a {@link CopyOnWriteArrayList}; each factory supplies the aggregator the invoker applies to
- * the current listeners. The {@code attachToForge*} bridges are shape stubs in this slice: real
- * Architectury subscribes the Forge event bus and publishes mapped events there; that bus bridge
- * is not wired yet (see residual notes in the W2-2 evidence doc).</p>
+ * the current listeners. The Forge-bus → Architectury common-event bridge lives in
+ * {@link EventHandler#init()} (round13: lifecycle / player join-quit / server, level and player
+ * tick); the generic {@code attachToForge*} helpers below are still shape stubs and listed as a
+ * residual in FORGE_COMPAT §7.8.</p>
  */
 public final class EventFactory {
 

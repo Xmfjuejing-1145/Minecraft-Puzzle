@@ -23,6 +23,10 @@ package net.minecraftforge.items;
 
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraftforge.common.capabilities.ForgeCapabilities;
+import net.minecraftforge.common.util.LazyOptional;
+import net.minecraftforge.impl.CapabilityAttachBridge;
+import net.minecraftforge.items.wrapper.PlayerMainInvWrapper;
 
 /**
  * Helpers for working with {@link IItemHandler} instances (Forge 1.21.1 {@code ItemHandlerHelper}).
@@ -81,18 +85,42 @@ public final class ItemHandlerHelper {
     }
 
     /**
-     * Give {@code stack} to the player.
+     * Give {@code stack} to the player: insert it into the player's item handler (a provider
+     * attached to the player under {@code ForgeCapabilities.ITEM_HANDLER} when present, otherwise
+     * the main-inventory {@link PlayerMainInvWrapper}: compatible stacks are topped up first, then
+     * empty slots are filled). Any leftover that does not fit is dropped into the world through
+     * {@link Player#drop(ItemStack, boolean)}.
      *
-     * <p><b>诚实限制</b>：本 lane 未接玩家背包交互，该方法为 no-op，返回未改变的栈；真实 Forge
-     * 会落入玩家背包剩余槽位并丢弃溢出物。</p>
+     * <p>The caller is expected to run this on the server side (vanilla {@code Player#drop} is a
+     * server-side action). An empty stack or a {@code null} player is ignored.</p>
      */
     public static void giveItemToPlayer(Player player, ItemStack stack) {
-        // No-op: player inventory interaction lane is not modeled.
+        giveItemToPlayer(player, stack, -1);
     }
 
-    /** Overload carrying a leftover slot hint; no-op in this lane. */
+    /**
+     * Overload carrying Forge's leftover-slot hint (the slot the remainder was meant to go to).
+     * The hint does not change the routing in this implementation: remainder handling always falls
+     * through {@link Player#drop(ItemStack, boolean)}, mirroring Forge's behaviour of dropping
+     * whatever the inventory refused.
+     */
     public static void giveItemToPlayer(Player player, ItemStack stack, int leftoverSlot) {
-        giveItemToPlayer(player, stack);
+        if (player == null || stack == null || stack.isEmpty()) {
+            return;
+        }
+        IItemHandler handler = null;
+        LazyOptional<IItemHandler> attached = CapabilityAttachBridge.resolve(
+                player, ForgeCapabilities.ITEM_HANDLER, null);
+        if (attached != null && attached.isPresent()) {
+            handler = attached.orElse(null);
+        }
+        if (handler == null) {
+            handler = new PlayerMainInvWrapper(player);
+        }
+        ItemStack remainder = insertItemStacked(handler, stack, false);
+        if (!remainder.isEmpty()) {
+            player.drop(remainder, false);
+        }
     }
 
     /**

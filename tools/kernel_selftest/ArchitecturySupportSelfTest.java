@@ -23,7 +23,11 @@ import dev.architectury.event.CompoundEventResult;
 import dev.architectury.event.Event;
 import dev.architectury.event.EventActor;
 import dev.architectury.event.EventFactory;
+import dev.architectury.event.EventHandler;
 import dev.architectury.event.EventResult;
+import dev.architectury.event.events.common.LifecycleEvent;
+import dev.architectury.event.events.common.PlayerEvent;
+import dev.architectury.event.events.common.TickEvent;
 import dev.architectury.networking.NetworkChannel;
 import dev.architectury.networking.NetworkManager;
 import dev.architectury.platform.Platform;
@@ -341,10 +345,92 @@ public final class ArchitecturySupportSelfTest {
         verifyEvent();
         verifyNetwork();
         verifyRegistry();
+        verifyEventBridge();
 
         System.out.println("[architectury-support] " + passed + " passed, " + failed + " failed");
         if (failed > 0) {
             System.exit(1);
         }
+    }
+
+    // ============================ Forge-bus → Architectury event bridge (round13) ============================
+
+    private static void verifyEventBridge() {
+        check("EventHandler reports not initialized before init", !EventHandler.isInitialized());
+        EventHandler.init();
+        check("EventHandler reports initialized after init", EventHandler.isInitialized());
+
+        List<String> lifecycle = new ArrayList<>();
+        LifecycleEvent.ServerState beforeStart = server -> lifecycle.add("before");
+        LifecycleEvent.ServerState started = server -> lifecycle.add("started");
+        LifecycleEvent.ServerState stopping = server -> lifecycle.add("stopping");
+        LifecycleEvent.SERVER_BEFORE_START.register(beforeStart);
+        LifecycleEvent.SERVER_STARTED.register(started);
+        LifecycleEvent.SERVER_STOPPING.register(stopping);
+
+        // Second init must be a no-op (listeners fire once per Forge event).
+        EventHandler.init();
+
+        var bus = net.minecraftforge.common.MinecraftForge.EVENT_BUS;
+        bus.post(new net.minecraftforge.event.server.ServerAboutToStartEvent(null));
+        bus.post(new net.minecraftforge.event.server.ServerStartedEvent(null));
+        bus.post(new net.minecraftforge.event.server.ServerStoppingEvent(null));
+        check("about-to-start reaches LifecycleEvent.SERVER_BEFORE_START", lifecycle.contains("before"));
+        check("server-started reaches LifecycleEvent.SERVER_STARTED", lifecycle.contains("started"));
+        check("server-stopping reaches LifecycleEvent.SERVER_STOPPING", lifecycle.contains("stopping"));
+        check("repeated init does not double-subscribe (one delivery per event)",
+                lifecycle.equals(List.of("before", "started", "stopping")));
+
+        List<Object> serverTicks = new ArrayList<>();
+        TickEvent.Server onServer = server -> serverTicks.add(String.valueOf(server));
+        TickEvent.SERVER_PRE.register(onServer);
+        TickEvent.SERVER_POST.register(onServer);
+        bus.post(new net.minecraftforge.event.TickEvent.ServerTickEvent.Pre(() -> true, null));
+        bus.post(new net.minecraftforge.event.TickEvent.ServerTickEvent.Post(() -> true, null));
+        check("server tick pre/post reach TickEvent.SERVER_PRE/POST",
+                serverTicks.size() == 2 && serverTicks.get(0).equals("null"));
+
+        List<Object> playerTicks = new ArrayList<>();
+        TickEvent.Player onPlayer = player -> playerTicks.add(player);
+        TickEvent.PLAYER_PRE.register(onPlayer);
+        try {
+            net.minecraft.server.level.ServerPlayer fake = allocateServerPlayer();
+            bus.post(new net.minecraftforge.event.TickEvent.PlayerTickEvent.Pre(fake));
+            check("player tick reaches TickEvent.PLAYER_PRE with the player",
+                    playerTicks.size() == 1 && playerTicks.get(0) == fake);
+
+            List<Object> joined = new ArrayList<>();
+            List<Object> quit = new ArrayList<>();
+            PlayerEvent.PlayerJoin join = joined::add;
+            PlayerEvent.PlayerQuit leave = quit::add;
+            PlayerEvent.PLAYER_JOIN.register(join);
+            PlayerEvent.PLAYER_QUIT.register(leave);
+            bus.post(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent(fake));
+            bus.post(new net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedOutEvent(fake));
+            check("PlayerLoggedInEvent reaches PlayerEvent.PLAYER_JOIN with the ServerPlayer",
+                    joined.size() == 1 && joined.get(0) == fake);
+            check("PlayerLoggedOutEvent reaches PlayerEvent.PLAYER_QUIT with the ServerPlayer",
+                    quit.size() == 1 && quit.get(0) == fake);
+        } catch (Throwable failure) {
+            check("player-event bridge probe ran without harness failure: " + failure, false);
+        }
+
+        LifecycleEvent.SERVER_BEFORE_START.unregister(beforeStart);
+        LifecycleEvent.SERVER_STARTED.unregister(started);
+        LifecycleEvent.SERVER_STOPPING.unregister(stopping);
+        TickEvent.SERVER_PRE.unregister(onServer);
+        TickEvent.SERVER_POST.unregister(onServer);
+        TickEvent.PLAYER_PRE.unregister(onPlayer);
+    }
+
+    /** Allocate a ServerPlayer without running constructors (bridge only checks instanceof). */
+    private static net.minecraft.server.level.ServerPlayer allocateServerPlayer() throws Exception {
+        Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
+        var theUnsafe = unsafeClass.getDeclaredField("theUnsafe");
+        theUnsafe.setAccessible(true);
+        Object unsafe = theUnsafe.get(null);
+        var allocateInstance = unsafeClass.getMethod("allocateInstance", Class.class);
+        return (net.minecraft.server.level.ServerPlayer) allocateInstance.invoke(
+                unsafe, net.minecraft.server.level.ServerPlayer.class);
     }
 }

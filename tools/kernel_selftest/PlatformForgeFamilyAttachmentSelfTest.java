@@ -584,6 +584,72 @@ public final class PlatformForgeFamilyAttachmentSelfTest {
         } catch (NoSuchMethodException notFound) {
             check("bridge resolve signature present", false);
         }
+
+        // round13: world-level getCapability(Capability, BlockPos, Direction) graft (Level only).
+        try {
+            ClassLoader loader = net.minecraft.world.level.Level.class.getClassLoader();
+            byte[] levelBytes = readClassBytes("net/minecraft/world/level/Level.class", loader);
+            byte[] patched = dev.puzzle.compat.CapabilityMethodCompat.patch(
+                    "net.minecraft.world.level.Level", levelBytes, loader);
+            boolean hasTwoArg = false;
+            boolean hasThreeArg = false;
+            for (var method : classMethods(patched)) {
+                if ("getCapability".equals(method.name)
+                        && dev.puzzle.compat.CapabilityMethodCompat.GET_CAPABILITY_DESC.equals(method.desc)) {
+                    hasTwoArg = true;
+                }
+                if ("getCapability".equals(method.name)
+                        && dev.puzzle.compat.CapabilityMethodCompat.GET_CAPABILITY_AT_DESC.equals(method.desc)) {
+                    hasThreeArg = true;
+                }
+            }
+            check("Level graft adds the 2-arg getCapability(Capability, Direction)", hasTwoArg);
+            check("Level graft adds world-level getCapability(Capability, BlockPos, Direction)", hasThreeArg);
+
+            byte[] again = dev.puzzle.compat.CapabilityMethodCompat.patch(
+                    "net.minecraft.world.level.Level", patched, loader);
+            check("Level graft is idempotent on already-grafted bytes", java.util.Arrays.equals(again, patched));
+
+            byte[] entityBytes = readClassBytes("net/minecraft/world/entity/Entity.class", loader);
+            byte[] patchedEntity = dev.puzzle.compat.CapabilityMethodCompat.patch(
+                    "net.minecraft.world.entity.Entity", entityBytes, loader);
+            boolean entityHasThreeArg = false;
+            boolean entityHasTwoArg = false;
+            for (var method : classMethods(patchedEntity)) {
+                if ("getCapability".equals(method.name)
+                        && dev.puzzle.compat.CapabilityMethodCompat.GET_CAPABILITY_AT_DESC.equals(method.desc)) {
+                    entityHasThreeArg = true;
+                }
+                if ("getCapability".equals(method.name)
+                        && dev.puzzle.compat.CapabilityMethodCompat.GET_CAPABILITY_DESC.equals(method.desc)) {
+                    entityHasTwoArg = true;
+                }
+            }
+            check("Entity graft still adds the 2-arg getCapability", entityHasTwoArg);
+            check("non-Level roots do not receive the world-level overload", !entityHasThreeArg);
+
+            Method resolveAt = CapabilityAttachBridge.class.getMethod(
+                    "resolveAt", Object.class, Object.class, Capability.class, Direction.class);
+            check("bridge resolveAt returns LazyOptional",
+                    LazyOptional.class.isAssignableFrom(resolveAt.getReturnType()));
+        } catch (Throwable failure) {
+            check("world-level graft probe ran without failure: " + failure, false);
+        }
+    }
+
+    private static byte[] readClassBytes(String resource, ClassLoader loader) throws java.io.IOException {
+        try (java.io.InputStream in = loader.getResourceAsStream(resource)) {
+            if (in == null) {
+                throw new java.io.IOException("missing class resource " + resource);
+            }
+            return in.readAllBytes();
+        }
+    }
+
+    private static java.util.List<org.objectweb.asm.tree.MethodNode> classMethods(byte[] bytes) {
+        org.objectweb.asm.tree.ClassNode node = new org.objectweb.asm.tree.ClassNode();
+        new org.objectweb.asm.ClassReader(bytes).accept(node, 0);
+        return node.methods;
     }
 
     // ===================== L. handed-out optional retroactive invalidate =====================

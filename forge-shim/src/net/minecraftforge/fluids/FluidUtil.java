@@ -49,10 +49,16 @@ import java.util.Optional;
  * {@code tryEmptyContainer} and their stow variants) build on that transfer: a simulation is
  * committed only when it fits both sides, and the resulting container stack is handed back.</p>
  *
- * <p><b>诚实限制</b>：世界/方块实体侧查询（{@code getFluidHandler(Level, BlockPos, Direction)}、
- * {@code tryPickUpFluid}/{@code tryPlaceFluid}、方块替换）未接世界查询链路；玩家背包能力查找与
- * 溢出物 {@code giveItemToPlayer} 收纳、桶装灌装/倒出音效未建模；{@link #getFilledBucket} 仅解析
- * 水/熔岩桶，带 NBT tag 的流体与自定义流体桶回退通用桶占位。</p>
+ * <p><b>世界查询（round13）</b>：{@link #getFluidHandler(Level, BlockPos, Direction)} 走
+ * {@code CapabilityAttachBridge.resolveAt(level, pos, FLUID_HANDLER, side)}（等价于 Forge 的
+ * {@code level.getCapability(FLUID_HANDLER, pos, side)}：取 {@code level.getBlockEntity(pos)} 上挂载的
+ * provider 解析）；{@link #interactWithFluidHandler(Player, InteractionHand, Level, BlockPos, Direction)}
+ * 先解析该位置的处理器，再委托给裸处理器重载。</p>
+ *
+ * <p><b>诚实限制</b>：{@code tryPickUpFluid}/{@code tryPlaceFluid}（世界内实际倒流体、替换/破坏方块、
+ * 桶装灌装/倒出音效）仍未接世界写入链路；{@code interactWithFluidHandler} 的玩家背包查找仍只走手持栈，
+ * 不经玩家 {@code ITEM_HANDLER} 能力；{@link #getFilledBucket} 仅解析水/熔岩桶，带 NBT tag 的流体与
+ * 自定义流体桶回退通用桶占位。</p>
  */
 public final class FluidUtil {
 
@@ -134,9 +140,15 @@ public final class FluidUtil {
         return contained.isEmpty() ? Optional.empty() : Optional.of(contained.copy());
     }
 
-    /** Look up a fluid handler at a world position; not wired to the world query lane. */
+    /**
+     * Look up the fluid handler at a world position: the block entity at {@code pos} on
+     * {@code level} is asked for its {@code FLUID_HANDLER} capability on {@code side}
+     * ({@code null} side = unsided). Mirrors Forge's {@code level.getCapability(FLUID_HANDLER, pos,
+     * side)}; empty when the position holds no block entity or no attached provider supplies a
+     * handler.
+     */
     public static LazyOptional<IFluidHandler> getFluidHandler(Level level, BlockPos pos, Direction side) {
-        return LazyOptional.empty();
+        return CapabilityAttachBridge.resolveAt(level, pos, ForgeCapabilities.FLUID_HANDLER, side);
     }
 
     // ------------------------------------------------------------- container actions
@@ -280,10 +292,19 @@ public final class FluidUtil {
         return new FluidActionResult(stowed);
     }
 
-    /** Player-held fluid interaction against a bare handler; not wired to the world query lane. */
+    /**
+     * Player-held fluid interaction against the fluid handler at {@code (level, pos, side)}: the
+     * world handler is resolved through {@link #getFluidHandler(Level, BlockPos, Direction)} and
+     * the call is delegated to {@link #interactWithFluidHandler(Player, InteractionHand,
+     * IFluidHandler)}. Returns {@code false} when the position exposes no handler.
+     */
     public static boolean interactWithFluidHandler(Player player, InteractionHand hand, Level level,
             BlockPos pos, Direction side) {
-        return false;
+        IFluidHandler handler = getFluidHandler(level, pos, side).resolve();
+        if (handler == null) {
+            return false;
+        }
+        return interactWithFluidHandler(player, hand, handler);
     }
 
     /**

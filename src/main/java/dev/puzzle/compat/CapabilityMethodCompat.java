@@ -53,11 +53,24 @@ public final class CapabilityMethodCompat {
     private static final String BRIDGE_RESOLVE_DESC =
             "(Ljava/lang/Object;Lnet/minecraftforge/common/capabilities/Capability;Lnet/minecraft/core/Direction;)"
                     + "Lnet/minecraftforge/common/util/LazyOptional;";
+    private static final String BRIDGE_RESOLVE_AT_DESC =
+            "(Ljava/lang/Object;Ljava/lang/Object;Lnet/minecraftforge/common/capabilities/Capability;"
+                    + "Lnet/minecraft/core/Direction;)Lnet/minecraftforge/common/util/LazyOptional;";
 
     /** Forge method descriptor installed on every root. */
     public static final String GET_CAPABILITY_DESC =
             "(Lnet/minecraftforge/common/capabilities/Capability;Lnet/minecraft/core/Direction;)"
                     + "Lnet/minecraftforge/common/util/LazyOptional;";
+
+    /**
+     * Forge world-level query descriptor installed on {@code Level} only:
+     * {@code getCapability(Capability, BlockPos, Direction)} (inherited in Forge from the
+     * {@code IForgeLevel} / block-getter extension; {@code FluidUtil.getFluidHandler(Level, BlockPos,
+     * Direction)} and mods call it as {@code level.getCapability(cap, pos, side)}).
+     */
+    public static final String GET_CAPABILITY_AT_DESC =
+            "(Lnet/minecraftforge/common/capabilities/Capability;Lnet/minecraft/core/BlockPos;"
+                    + "Lnet/minecraft/core/Direction;)Lnet/minecraftforge/common/util/LazyOptional;";
 
     private static final String ENTITY = "net/minecraft/world/entity/Entity";
     private static final String BLOCK_ENTITY = "net/minecraft/world/level/block/entity/BlockEntity";
@@ -87,26 +100,36 @@ public final class CapabilityMethodCompat {
         }
         ClassNode node = new ClassNode();
         new ClassReader(bytes).accept(node, 0);
-        if (hasForgeGetCapability(node)) {
+        boolean grafted = false;
+        if (!hasMethod(node, "getCapability", GET_CAPABILITY_DESC)) {
+            node.methods.add(buildResolveMethod());
+            System.out.println("[Puzzle] compat: Forge getCapability grafted onto " + internal);
+            grafted = true;
+        }
+        if (LEVEL.equals(internal) && !hasMethod(node, "getCapability", GET_CAPABILITY_AT_DESC)) {
+            node.methods.add(buildResolveAtMethod());
+            System.out.println("[Puzzle] compat: Forge world-level getCapability(Capability, BlockPos, Direction) grafted onto "
+                    + internal);
+            grafted = true;
+        }
+        if (!grafted) {
             return bytes;
         }
-        node.methods.add(buildMethod());
         ClassWriter writer = new FrameSafeWriter(bytes, loader);
         node.accept(writer);
-        System.out.println("[Puzzle] compat: Forge getCapability grafted onto " + internal);
         return writer.toByteArray();
     }
 
-    private static boolean hasForgeGetCapability(ClassNode node) {
+    private static boolean hasMethod(ClassNode node, String name, String desc) {
         for (MethodNode method : node.methods) {
-            if ("getCapability".equals(method.name) && GET_CAPABILITY_DESC.equals(method.desc)) {
+            if (name.equals(method.name) && desc.equals(method.desc)) {
                 return true;
             }
         }
         return false;
     }
 
-    private static MethodNode buildMethod() {
+    private static MethodNode buildResolveMethod() {
         MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC, "getCapability",
                 GET_CAPABILITY_DESC, null, null);
         InsnList instructions = new InsnList();
@@ -115,6 +138,26 @@ public final class CapabilityMethodCompat {
         instructions.add(new VarInsnNode(Opcodes.ALOAD, 2));
         instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, "resolve",
                 BRIDGE_RESOLVE_DESC, false));
+        instructions.add(new InsnNode(Opcodes.ARETURN));
+        method.instructions.add(instructions);
+        return method;
+    }
+
+    /**
+     * {@code getCapability(cap, pos, side)}: delegates to
+     * {@code CapabilityAttachBridge.resolveAt(this, pos, cap, side)}, i.e. look up the block
+     * entity at {@code pos} and resolve the capability on it.
+     */
+    private static MethodNode buildResolveAtMethod() {
+        MethodNode method = new MethodNode(Opcodes.ACC_PUBLIC, "getCapability",
+                GET_CAPABILITY_AT_DESC, null, null);
+        InsnList instructions = new InsnList();
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 0));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 2));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        instructions.add(new VarInsnNode(Opcodes.ALOAD, 3));
+        instructions.add(new MethodInsnNode(Opcodes.INVOKESTATIC, BRIDGE, "resolveAt",
+                BRIDGE_RESOLVE_AT_DESC, false));
         instructions.add(new InsnNode(Opcodes.ARETURN));
         method.instructions.add(instructions);
         return method;

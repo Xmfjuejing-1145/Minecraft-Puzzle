@@ -171,6 +171,68 @@ public final class CapabilityAttachBridge {
         return LazyOptional.empty();
     }
 
+    /** Cached {@code getBlockEntity(BlockPos)} lookup per level class (world-level query path). */
+    private static final Map<Class<?>, java.lang.reflect.Method> BLOCK_ENTITY_LOOKUPS = new ConcurrentHashMap<>();
+
+    /** Marker for a level class that does not expose a public {@code getBlockEntity(BlockPos)}. */
+    private static final java.lang.reflect.Method NO_LOOKUP;
+
+    static {
+        try {
+            NO_LOOKUP = Object.class.getMethod("toString");
+        } catch (NoSuchMethodException impossible) {
+            throw new ExceptionInInitializerError(impossible);
+        }
+    }
+
+    /**
+     * World-level capability query: resolve the block entity at {@code pos} on {@code level} and
+     * hand the query to {@link #resolve(Object, Capability, Direction)} on that block entity. This
+     * is the semantics behind Forge's 3-argument {@code Level#getCapability(Capability, BlockPos,
+     * Direction)} (installed onto {@code Level} by
+     * {@code dev.puzzle.compat.CapabilityMethodCompat}) and therefore behind
+     * {@code FluidUtil.getFluidHandler(Level, BlockPos, Direction)}.
+     *
+     * <p>The block-entity lookup is reflective ({@code level.getBlockEntity(BlockPos)}) so the
+     * bridge stays usable with any level-shaped object and does not force a {@code Level} subclass;
+     * a missing or throwing lookup degrades to {@link LazyOptional#empty()}. {@code null} level,
+     * position or capability also resolve empty.</p>
+     */
+    public static <T> LazyOptional<T> resolveAt(Object level, Object pos, Capability<T> capability,
+            Direction side) {
+        if (level == null || pos == null || capability == null) {
+            return LazyOptional.empty();
+        }
+        Object blockEntity = blockEntityAt(level, pos);
+        if (blockEntity == null) {
+            return LazyOptional.empty();
+        }
+        return resolve(blockEntity, capability, side);
+    }
+
+    /** Reflectively invoke {@code level.getBlockEntity(pos)}; {@code null} when unavailable. */
+    private static Object blockEntityAt(Object level, Object pos) {
+        try {
+            java.lang.reflect.Method lookup = BLOCK_ENTITY_LOOKUPS.computeIfAbsent(level.getClass(),
+                    CapabilityAttachBridge::findBlockEntityLookup);
+            if (lookup == NO_LOOKUP) {
+                return null;
+            }
+            return lookup.invoke(level, pos);
+        } catch (Throwable failure) {
+            System.out.println("[Puzzle] forge capability block-entity lookup failed: " + failure);
+            return null;
+        }
+    }
+
+    private static java.lang.reflect.Method findBlockEntityLookup(Class<?> levelClass) {
+        try {
+            return levelClass.getMethod("getBlockEntity", net.minecraft.core.BlockPos.class);
+        } catch (Throwable missing) {
+            return NO_LOOKUP;
+        }
+    }
+
     /**
      * Detach every attachment on {@code owner}: run the event-registered detach listeners (each
      * isolated so one failure cannot break the rest), invalidate every optional handed out for the

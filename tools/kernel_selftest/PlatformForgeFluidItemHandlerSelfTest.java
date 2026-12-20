@@ -41,9 +41,12 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.SharedConstants;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.material.Fluids;
+import net.minecraft.core.BlockPos;
 import net.minecraftforge.common.capabilities.Capability;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
 import net.minecraftforge.common.capabilities.ICapabilityProvider;
@@ -63,6 +66,8 @@ import net.minecraftforge.fluids.capability.templates.FluidTank;
 import net.minecraftforge.items.IItemHandler;
 import net.minecraftforge.items.ItemHandlerHelper;
 import net.minecraftforge.items.ItemStackHandler;
+import net.minecraftforge.items.wrapper.InvWrapper;
+import net.minecraftforge.items.wrapper.PlayerMainInvWrapper;
 
 public final class PlatformForgeFluidItemHandlerSelfTest {
 
@@ -96,6 +101,8 @@ public final class PlatformForgeFluidItemHandlerSelfTest {
         verifyItemHandlerHelper();
         verifyEnergyStorage();
         verifyCapabilityWiring();
+        verifyInventoryWrappers();
+        verifyWorldFluidLookup();
 
         System.out.println("[platform-forge-fluid-item-handler] " + passed + " passed, " + failed + " failed");
         if (failed > 0) {
@@ -643,5 +650,189 @@ public final class PlatformForgeFluidItemHandlerSelfTest {
         LazyOptional<?> unmatched =
                 CapabilityAttachBridge.resolve(owner, ForgeCapabilities.FLUID_HANDLER_ITEM, null);
         check("unmatched token stays empty", !unmatched.isPresent());
+    }
+
+    // ===================== H. InvWrapper / PlayerMainInvWrapper / giveItemToPlayer (round13) =====================
+
+    private static void verifyInventoryWrappers() {
+        try {
+            verifyInventoryWrappersUnsafe();
+        } catch (Throwable failure) {
+            check("inventory wrapper section ran without harness failure: " + failure, false);
+        }
+    }
+
+    private static void verifyInventoryWrappersUnsafe() throws Exception {
+        Inventory inv = new Inventory(null);
+        InvWrapper wrapper = new InvWrapper(inv);
+        check("InvWrapper reports the container size (41 for a player inventory)", wrapper.getSlots() == 41);
+        check("InvWrapper slot starts empty", wrapper.getStackInSlot(0).isEmpty());
+
+        ItemStack simulatedRemainder = wrapper.insertItem(0, new ItemStack(Items.DIRT, 10), true);
+        check("InvWrapper simulate insert returns empty remainder", simulatedRemainder.isEmpty());
+        check("InvWrapper simulate insert leaves the slot untouched", inv.getItem(0).isEmpty());
+
+        ItemStack remainder = wrapper.insertItem(0, new ItemStack(Items.DIRT, 10), false);
+        check("InvWrapper insert commits the stack", remainder.isEmpty() && inv.getItem(0).getCount() == 10);
+        ItemStack topped = wrapper.insertItem(0, new ItemStack(Items.DIRT, 5), false);
+        check("InvWrapper insert tops up the existing matching stack",
+                topped.isEmpty() && inv.getItem(0).getCount() == 15);
+
+        ItemStack stone = wrapper.insertItem(1, new ItemStack(Items.STONE, 1), false);
+        check("InvWrapper accepts a different item in another slot", stone.isEmpty());
+        ItemStack mismatch = wrapper.insertItem(1, new ItemStack(Items.DIRT, 3), false);
+        check("InvWrapper rejects a non-stackable item in an occupied slot",
+                mismatch.getCount() == 3 && inv.getItem(1).getCount() == 1);
+
+        ItemStack overflow = wrapper.insertItem(2, new ItemStack(Items.DIRT, 70), false);
+        check("InvWrapper caps at the slot limit and returns the overflow",
+                overflow.getCount() == 6 && inv.getItem(2).getCount() == 64);
+
+        ItemStack extractSim = wrapper.extractItem(0, 20, true);
+        check("InvWrapper extract simulate reports what would be taken",
+                extractSim.getCount() == 15 && inv.getItem(0).getCount() == 15);
+        ItemStack extracted = wrapper.extractItem(0, 20, false);
+        check("InvWrapper extract commits and empties the slot",
+                extracted.getCount() == 15 && inv.getItem(0).isEmpty());
+        check("InvWrapper extract of 0 returns empty", wrapper.extractItem(1, 0, false).isEmpty());
+
+        wrapper.setStackInSlot(3, new ItemStack(Items.APPLE, 4));
+        check("InvWrapper setStackInSlot writes through",
+                inv.getItem(3).is(Items.APPLE) && inv.getItem(3).getCount() == 4);
+        boolean threw = false;
+        try {
+            wrapper.getStackInSlot(41);
+        } catch (RuntimeException expected) {
+            threw = true;
+        }
+        check("InvWrapper rejects an out-of-range slot", threw);
+
+        // PlayerMainInvWrapper: 36 main slots only (armor/off-hand compartments excluded).
+        InvWrapper main = newPlayerMainWrapper(inv);
+        check("PlayerMainInvWrapper exposes 36 main slots", main.getSlots() == 36);
+        check("PlayerMainInvWrapper wraps the same inventory", main.getInv() == inv);
+        ItemStack mainOverflow = main.insertItem(35, new ItemStack(Items.DIRT, 70), false);
+        check("PlayerMainInvWrapper accepts at the last main slot with a 64 cap",
+                mainOverflow.getCount() == 6 && inv.getItem(35).getCount() == 64);
+
+        // giveItemToPlayer: fallback to the player's main inventory, topped-up-first stacking.
+        Inventory pInv = new Inventory(null);
+        Player player = fakePlayer(pInv);
+        check("fake player exposes the allocated inventory", player.getInventory() == pInv);
+        ItemHandlerHelper.giveItemToPlayer(player, new ItemStack(Items.DIRT, 100));
+        check("giveItemToPlayer fills the first stack to 64 then spills into the next slot",
+                pInv.getItem(0).getCount() == 64 && pInv.getItem(1).getCount() == 36);
+        ItemHandlerHelper.giveItemToPlayer(player, new ItemStack(Items.DIRT, 10));
+        check("giveItemToPlayer tops up a compatible stack before empty slots",
+                pInv.getItem(1).getCount() == 46 && pInv.getItem(2).isEmpty());
+
+        // Attached ITEM_HANDLER provider takes precedence over the inventory fallback.
+        Inventory p2Inv = new Inventory(null);
+        Player p2 = fakePlayer(p2Inv);
+        TestItemProvider provider = new TestItemProvider(new ItemStackHandler(2));
+        AttachCapabilitiesEvent<Object> attach = new AttachCapabilitiesEvent<>(Object.class, p2);
+        attach.addCapability(ResourceLocation.fromNamespaceAndPath("selftest", "player_handler"), provider);
+        ItemHandlerHelper.giveItemToPlayer(p2, new ItemStack(Items.DIRT, 100), 0);
+        check("giveItemToPlayer routes into an attached ITEM_HANDLER capability",
+                provider.handler.getStackInSlot(0).getCount() == 64
+                        && provider.handler.getStackInSlot(1).getCount() == 36);
+        check("attached handler takes precedence over the inventory fallback", p2Inv.getItem(0).isEmpty());
+
+        ItemHandlerHelper.giveItemToPlayer(null, new ItemStack(Items.DIRT, 1));
+        ItemHandlerHelper.giveItemToPlayer(player, ItemStack.EMPTY);
+        check("giveItemToPlayer tolerates null player / empty stack", true);
+    }
+
+    private static InvWrapper newPlayerMainWrapper(Inventory inventory) throws Exception {
+        java.lang.reflect.Constructor<PlayerMainInvWrapper> ctor =
+                PlayerMainInvWrapper.class.getDeclaredConstructor(Inventory.class);
+        ctor.setAccessible(true);
+        return ctor.newInstance(inventory);
+    }
+
+    /** Allocate a ServerPlayer without running constructors and inject the given inventory. */
+    private static Player fakePlayer(Inventory inventory) throws Exception {
+        Class<?> unsafeClass = Class.forName("sun.misc.Unsafe");
+        java.lang.reflect.Field theUnsafe = unsafeClass.getDeclaredField("theUnsafe");
+        theUnsafe.setAccessible(true);
+        Object unsafe = theUnsafe.get(null);
+        java.lang.reflect.Method allocateInstance = unsafeClass.getMethod("allocateInstance", Class.class);
+        Player player = (Player) allocateInstance.invoke(unsafe, net.minecraft.server.level.ServerPlayer.class);
+        java.lang.reflect.Field inventoryField = Player.class.getDeclaredField("inventory");
+        inventoryField.setAccessible(true);
+        inventoryField.set(player, inventory);
+        return player;
+    }
+
+    // ===================== I. world-level capability lookup (round13) =====================
+
+    private static void verifyWorldFluidLookup() {
+        BlockPos pos = new BlockPos(3, 64, -2);
+        check("resolveAt with null level is empty",
+                !CapabilityAttachBridge.resolveAt(null, pos, ForgeCapabilities.FLUID_HANDLER, null).isPresent());
+        check("resolveAt with null pos is empty",
+                !CapabilityAttachBridge.resolveAt(new FakeLevel(), null, ForgeCapabilities.FLUID_HANDLER, null).isPresent());
+        check("resolveAt with null capability is empty",
+                !CapabilityAttachBridge.resolveAt(new FakeLevel(), pos, null, null).isPresent());
+
+        FakeLevel level = new FakeLevel();
+        Object blockEntity = new Object();
+        AttachCapabilitiesEvent<Object> attach = new AttachCapabilitiesEvent<>(Object.class, blockEntity);
+        attach.addCapability(ResourceLocation.fromNamespaceAndPath("selftest", "world_handler"), new TestProvider());
+        level.put(pos, blockEntity);
+        check("FakeLevel exposes the block entity at pos", level.getBlockEntity(pos) == blockEntity);
+
+        LazyOptional<IFluidHandler> found =
+                CapabilityAttachBridge.resolveAt(level, pos, ForgeCapabilities.FLUID_HANDLER, Direction.UP);
+        check("resolveAt resolves the block entity's FLUID_HANDLER", found.isPresent());
+        IFluidHandler resolved = found.resolve();
+        resolved.fill(new FluidStack(Fluids.WATER, 250), IFluidHandler.FluidAction.EXECUTE);
+        check("resolved world handler keeps the filled fluid", resolved.getFluidInTank(0).getAmount() == 250);
+        check("resolveAt returns empty for an empty position",
+                !CapabilityAttachBridge.resolveAt(level, new BlockPos(9, 9, 9),
+                        ForgeCapabilities.FLUID_HANDLER, null).isPresent());
+        check("resolveAt returns empty when no provider supplies the token",
+                !CapabilityAttachBridge.resolveAt(level, pos, ForgeCapabilities.ENERGY, null).isPresent());
+        check("resolveAt returns empty for a level without getBlockEntity(BlockPos)",
+                !CapabilityAttachBridge.resolveAt("not-a-level", pos, ForgeCapabilities.FLUID_HANDLER, null).isPresent());
+        check("resolveAt isolates a throwing lookup",
+                !CapabilityAttachBridge.resolveAt(new ThrowingLevel(), pos,
+                        ForgeCapabilities.FLUID_HANDLER, null).isPresent());
+        check("FluidUtil.getFluidHandler(null level, ...) is empty",
+                !FluidUtil.getFluidHandler(null, pos, null).isPresent());
+    }
+
+    public static final class FakeLevel {
+        private final java.util.Map<BlockPos, Object> blockEntities = new java.util.HashMap<>();
+
+        public Object getBlockEntity(BlockPos pos) {
+            return blockEntities.get(pos);
+        }
+
+        void put(BlockPos pos, Object blockEntity) {
+            blockEntities.put(pos, blockEntity);
+        }
+    }
+
+    public static final class ThrowingLevel {
+        public Object getBlockEntity(BlockPos pos) {
+            throw new IllegalStateException("boom");
+        }
+    }
+
+    private static final class TestItemProvider implements ICapabilityProvider {
+        final ItemStackHandler handler;
+
+        TestItemProvider(ItemStackHandler handler) {
+            this.handler = handler;
+        }
+
+        @Override
+        public <T> LazyOptional<T> getCapability(Capability<T> capability, Direction side) {
+            if (capability == ForgeCapabilities.ITEM_HANDLER) {
+                return LazyOptional.of(handler).cast();
+            }
+            return LazyOptional.empty();
+        }
     }
 }

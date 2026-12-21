@@ -1442,6 +1442,26 @@ public final class ArchitecturySupportSelfTest {
                             && strikeSeen.get()[2] == net.minecraft.world.phys.Vec3.ZERO);
             LightningEvent.STRIKE.unregister(strikeListener);
 
+            // LifecycleEvent SERVER_LEVEL_LOAD / UNLOAD / SAVE (reflective LevelEvent hook)
+            AtomicReference<Object> levelLoad = new AtomicReference<>();
+            AtomicReference<Object> levelUnload = new AtomicReference<>();
+            AtomicReference<Object> levelSave = new AtomicReference<>();
+            LifecycleEvent.ServerLevelState levelLoadListener = level -> levelLoad.set(level);
+            LifecycleEvent.ServerLevelState levelUnloadListener = level -> levelUnload.set(level);
+            LifecycleEvent.ServerLevelState levelSaveListener = level -> levelSave.set(level);
+            LifecycleEvent.SERVER_LEVEL_LOAD.register(levelLoadListener);
+            LifecycleEvent.SERVER_LEVEL_UNLOAD.register(levelUnloadListener);
+            LifecycleEvent.SERVER_LEVEL_SAVE.register(levelSaveListener);
+            bus.post(new net.minecraftforge.event.level.LevelEvent.Load(fakeLevel));
+            bus.post(new net.minecraftforge.event.level.LevelEvent.Unload(fakeLevel));
+            bus.post(new net.minecraftforge.event.level.LevelEvent.Save(fakeLevel));
+            check("LevelEvent.Load/Unload/Save reach SERVER_LEVEL_LOAD/UNLOAD/SAVE",
+                    levelLoad.get() == fakeLevel && levelUnload.get() == fakeLevel
+                            && levelSave.get() == fakeLevel);
+            LifecycleEvent.SERVER_LEVEL_LOAD.unregister(levelLoadListener);
+            LifecycleEvent.SERVER_LEVEL_UNLOAD.unregister(levelUnloadListener);
+            LifecycleEvent.SERVER_LEVEL_SAVE.unregister(levelSaveListener);
+
             // PlayerEvent.PLAYER_RESPAWN
             AtomicReference<Object[]> respawnSeen = new AtomicReference<>();
             PlayerEvent.PlayerRespawn respawnListener = (newPlayer, conqueredEnd, reason) ->

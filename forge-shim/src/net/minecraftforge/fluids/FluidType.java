@@ -28,7 +28,10 @@ import net.minecraft.world.item.Rarity;
 import net.minecraft.world.level.BlockAndTintGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
+import net.minecraft.world.level.material.Fluids;
 import net.minecraftforge.common.SoundAction;
 import net.minecraftforge.common.SoundActions;
 
@@ -50,13 +53,37 @@ public class FluidType {
 
     private static FluidType DEFAULT;
 
+    /** Registered fluid → type association (Forge: {@code Fluid.getFluidType()} back-link). */
+    private static final Map<Fluid, FluidType> FLUID_TYPES = new LinkedHashMap<>();
+
     /**
-     * Shared fallback type for a stack whose fluid has no registered type in this lane. The real
-     * Forge resolves the type through {@code Fluid.getFluidType()}; this lane has no fluid→type
-     * registry yet (see honest limits), so the default supplies the vanilla water/lava sound and
-     * placement guards.
+     * Register the {@link FluidType} associated with a fluid. Mirrors the real Forge association
+     * between a {@code Fluid} and its {@code FluidType}; a later registration for the same fluid
+     * replaces the earlier one. Null arguments are ignored.
+     */
+    public static void register(Fluid fluid, FluidType type) {
+        if (fluid == null || type == null) {
+            return;
+        }
+        FLUID_TYPES.put(fluid, type);
+    }
+
+    /**
+     * Shared fallback type for a stack whose fluid has no registered type. The real Forge resolves
+     * the type through {@code Fluid.getFluidType()}; this lane keeps a static fluid→type registry
+     * ({@link #register(Fluid, FluidType)}) and falls back to the shared default when no entry
+     * exists.
      */
     public static FluidType forStack(FluidStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return defaultType();
+        }
+        FluidType registered = FLUID_TYPES.get(stack.getRawFluid());
+        return registered != null ? registered : defaultType();
+    }
+
+    /** The shared fallback type (self-test / diagnostics accessor). */
+    public static FluidType defaultType() {
         if (DEFAULT == null) {
             DEFAULT = new FluidType(Properties.create());
         }
@@ -212,15 +239,23 @@ public class FluidType {
 
     /**
      * Whether the fluid vaporizes the moment it is placed (reference Forge: water in the Nether).
-     * This lane has no dimension-type / tag wiring, so it defaults to {@code false}; the
-     * Nether-water special case remains an open residual.
+     * The check mirrors vanilla: the dimension is {@linkplain DimensionType#ultraWarm() ultra warm}
+     * and the fluid is water. Fluid tags are not modeled in this lane, so other water-like fluids
+     * are not matched here.
      */
     public boolean isVaporizedOnPlacement(Level level, BlockPos pos, FluidStack stack) {
-        return false;
+        if (level == null || stack == null || stack.isEmpty()) {
+            return false;
+        }
+        DimensionType dimension = level.dimensionType();
+        return dimension != null && dimension.ultraWarm() && stack.getFluid() == Fluids.WATER;
     }
 
     /** Play the vaporization sound when the fluid vaporizes on placement. */
     public void onVaporize(Player player, Level level, BlockPos pos, FluidStack stack) {
+        if (level == null) {
+            return;
+        }
         SoundEvent sound = getSound(stack, SoundActions.FLUID_VAPORIZE);
         if (sound == null) {
             sound = SoundEvents.FIRE_EXTINGUISH;
@@ -233,6 +268,11 @@ public class FluidType {
             return null;
         }
         var fluid = stack.getFluid();
+        if (action == SoundActions.FLUID_VAPORIZE && fluid == net.minecraft.world.level.material.Fluids.WATER) {
+            // Reference Forge registers FLUID_VAPORIZE -> FIRE_EXTINGUISH on the default water type;
+            // without this branch the water default would fall through to BUCKET_EMPTY.
+            return SoundEvents.FIRE_EXTINGUISH;
+        }
         if (fluid == net.minecraft.world.level.material.Fluids.WATER) {
             return action == SoundActions.BUCKET_FILL ? SoundEvents.BUCKET_FILL : SoundEvents.BUCKET_EMPTY;
         }

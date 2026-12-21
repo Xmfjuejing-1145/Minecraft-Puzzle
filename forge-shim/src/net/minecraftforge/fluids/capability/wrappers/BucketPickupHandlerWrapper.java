@@ -102,7 +102,7 @@ public class BucketPickupHandlerWrapper implements IFluidHandler {
         if (picked == null || picked.isEmpty() || !(picked.getItem() instanceof BucketItem bucket)) {
             return FluidStack.EMPTY;
         }
-        Fluid content = readContent(bucket);
+        Fluid content = readBucketContent(bucket);
         if (content == null || content != fluid) {
             return FluidStack.EMPTY;
         }
@@ -126,20 +126,30 @@ public class BucketPickupHandlerWrapper implements IFluidHandler {
         if (picked == null || picked.isEmpty() || !(picked.getItem() instanceof BucketItem bucket)) {
             return FluidStack.EMPTY;
         }
-        Fluid content = readContent(bucket);
+        Fluid content = readBucketContent(bucket);
         if (content == null) {
             return FluidStack.EMPTY;
         }
         return new FluidStack(content, FluidType.BUCKET_VOLUME);
     }
 
-    private static Fluid readContent(BucketItem bucket) {
+    /**
+     * Reflectively read the {@code content} fluid of a real {@link BucketItem} (Forge: the
+     * vanilla bucket already exposes the fluid through this field). The plain empty bucket
+     * ({@code Items.BUCKET}) is a {@link BucketItem} whose content is {@code Fluids.EMPTY};
+     * non-{@link BucketItem} items resolve to {@code null}. Public so the self-test can drive
+     * the reflection against real bucket items.
+     */
+    public static Fluid readBucketContent(net.minecraft.world.item.Item bucket) {
+        if (!(bucket instanceof BucketItem bucketItem)) {
+            return null;
+        }
         try {
             if (CONTENT_FIELD == null) {
                 CONTENT_FIELD = BucketItem.class.getDeclaredField("content");
                 CONTENT_FIELD.setAccessible(true);
             }
-            Object value = CONTENT_FIELD.get(bucket);
+            Object value = CONTENT_FIELD.get(bucketItem);
             return value instanceof Fluid fluid ? fluid : null;
         } catch (ReflectiveOperationException failure) {
             return null;

@@ -230,6 +230,11 @@ public final class FluidStack {
         return BuiltInRegistries.FLUID.getKey(fluid).toLanguageKey() + ".name";
     }
 
+    /** The {@link FluidType} associated with this fluid, resolved through the static registry. */
+    public FluidType getFluidType() {
+        return FluidType.forStack(this);
+    }
+
     @Override
     public final boolean equals(Object obj) {
         if (this == obj) {

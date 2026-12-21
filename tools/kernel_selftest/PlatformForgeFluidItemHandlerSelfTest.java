@@ -39,6 +39,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.entity.LevelEntityGetter;
+import net.minecraft.world.level.material.Fluid;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.level.material.Fluids;
 import net.minecraft.world.level.saveddata.maps.MapId;
@@ -46,12 +47,50 @@ import net.minecraft.world.level.saveddata.maps.MapItemSavedData;
 import net.minecraft.world.scores.Scoreboard;
 import net.minecraft.world.TickRateManager;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.BucketPickup;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.ChunkSource;
+import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.biome.BiomeManager;
+import net.minecraft.world.ticks.LevelTickAccess;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.util.RandomSource;
+import net.minecraft.world.level.storage.LevelData;
+import net.minecraft.world.Difficulty;
+import net.minecraft.world.DifficultyInstance;
+import net.minecraft.world.level.lighting.LevelLightEngine;
+import net.minecraft.world.level.ColorResolver;
+import net.minecraft.world.level.gameevent.GameEvent;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.world.flag.FeatureFlagSet;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.entity.EntityTypeTest;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraft.world.level.border.WorldBorder;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.tags.TagKey;
+import net.minecraft.util.valueproviders.ConstantInt;
+import net.minecraft.world.level.dimension.BuiltinDimensionTypes;
+import net.minecraft.world.level.dimension.DimensionType;
+import net.minecraft.server.level.ServerPlayerGameMode;
+import net.minecraft.world.level.GameType;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraftforge.common.capabilities.Capability;
 import net.minecraftforge.common.capabilities.ForgeCapabilities;
@@ -71,6 +110,7 @@ import net.minecraftforge.fluids.capability.IFluidHandler;
 import net.minecraftforge.fluids.capability.IFluidHandlerItem;
 import net.minecraftforge.fluids.capability.templates.FluidTank;
 import net.minecraftforge.fluids.capability.wrappers.BlockFluidHandler;
+import net.minecraftforge.fluids.capability.wrappers.BucketPickupHandlerWrapper;
 import net.minecraftforge.items.IItemHandler;
 import net.minecraftforge.items.ItemHandlerHelper;
 import net.minecraftforge.items.ItemStackHandler;
@@ -116,6 +156,11 @@ public final class PlatformForgeFluidItemHandlerSelfTest {
         verifyPlayerAutoAttach();
         verifyOverflowDrop();
         verifyFluidPlacePickupGuards();
+        verifyFluidTypeRegistry();
+        verifyRealLevelWriteback();
+        verifyRealBucketReflection();
+        verifyInteractHands();
+        verifyVaporize();
 
         System.out.println("[platform-forge-fluid-item-handler] " + passed + " passed, " + failed + " failed");
         if (failed > 0) {
@@ -773,6 +818,14 @@ public final class PlatformForgeFluidItemHandlerSelfTest {
         Player player = (Player) unsafeAllocate(net.minecraft.server.level.ServerPlayer.class);
         setField(player, Player.class, "inventory", inventory);
         setField(inventory, Inventory.class, "player", player);
+        // Unsafe-allocated entities carry a null position; the bucket-sound path reads player X/Y/Z,
+        // so seed a zero position so the headless harness never NPEs there.
+        setField(player, Entity.class, "position", new Vec3(0, 64, 0));
+        // The equip path (onEquipItem) reaches the player's game mode; unsafe-allocate one in
+        // survival so the spectator/silent branches resolve without a null collaborator.
+        ServerPlayerGameMode gameMode = (ServerPlayerGameMode) unsafeAllocate(ServerPlayerGameMode.class);
+        setField(gameMode, ServerPlayerGameMode.class, "gameModeForPlayer", GameType.SURVIVAL);
+        setField(player, net.minecraft.server.level.ServerPlayer.class, "gameMode", gameMode);
         AttachmentService.global().clear(player);
         return player;
     }
@@ -949,6 +1002,228 @@ public final class PlatformForgeFluidItemHandlerSelfTest {
                         new FluidStack(Fluids.WATER, 1000)));
     }
 
+    // ===================== Round15-B: fluid → FluidType registry =====================
+
+    private static void verifyFluidTypeRegistry() {
+        FluidType custom = new FluidType(FluidType.Properties.create().descriptionId("fluid.selftest.custom"));
+        FluidType.register(Fluids.LAVA, custom);
+
+        FluidStack lava = new FluidStack(Fluids.LAVA, 1000);
+        check("registered fluid resolves its custom type", lava.getFluidType() == custom);
+        check("forStack resolves the registered type", FluidType.forStack(lava) == custom);
+
+        FluidStack water = new FluidStack(Fluids.WATER, 1000);
+        check("unregistered fluid falls back to shared default", water.getFluidType() == FluidType.defaultType());
+        check("empty stack falls back to shared default", FluidType.forStack(FluidStack.EMPTY) == FluidType.defaultType());
+    }
+
+    // ===================== Round15-B: real in-memory Level write-back =====================
+
+    private static void verifyRealLevelWriteback() throws Exception {
+        InMemoryLevel level = InMemoryLevel.testLevel(false, false);
+
+        BlockPos solid = new BlockPos(1, 64, 1);
+        level.setBlock(solid, Blocks.STONE.defaultBlockState(), 3);
+        FluidUtil.destroyBlockOnFluidPlacement(level, solid);
+        check("solid block survives fluid placement", level.getBlockState(solid).is(Blocks.STONE));
+        check("solid block was not destroyed", level.destroyedPositions.isEmpty());
+
+        BlockPos plant = new BlockPos(2, 64, 2);
+        level.setBlock(plant, Blocks.POPPY.defaultBlockState(), 3);
+        FluidUtil.destroyBlockOnFluidPlacement(level, plant);
+        check("non-solid non-liquid block is destroyed on fluid placement",
+                level.destroyedPositions.contains(plant));
+
+        BlockPos liquid = new BlockPos(3, 64, 3);
+        level.setBlock(liquid, Blocks.WATER.defaultBlockState(), 3);
+        FluidUtil.destroyBlockOnFluidPlacement(level, liquid);
+        check("liquid block survives fluid placement", level.getBlockState(liquid).is(Blocks.WATER));
+
+        InMemoryLevel client = InMemoryLevel.testLevel(false, true);
+        BlockPos clientSolid = new BlockPos(4, 64, 4);
+        client.setBlock(clientSolid, Blocks.STONE.defaultBlockState(), 3);
+        FluidUtil.destroyBlockOnFluidPlacement(client, clientSolid);
+        check("client side never destroys on fluid placement", client.destroyedPositions.isEmpty());
+
+        // BlockFluidHandler fill writes the fluid legacy state back to the real level.
+        BlockPos waterPos = new BlockPos(5, 64, 5);
+        BlockFluidHandler handler = new BlockFluidHandler(Blocks.WATER.defaultBlockState(), level, waterPos);
+        int filled = handler.fill(new FluidStack(Fluids.WATER, 1000), IFluidHandler.FluidAction.EXECUTE);
+        check("block fluid handler fills a bucket volume", filled == 1000);
+        check("block writeback recorded a setBlock", !level.setBlockLog.isEmpty());
+        check("written level state carries water fluid",
+                !level.getFluidState(waterPos).isEmpty()
+                        && level.getFluidState(waterPos).getType() == Fluids.WATER);
+
+        // Sound path: a filled/emptied bucket reaches the real level's sound recording.
+        Inventory inv = new Inventory(null);
+        Player player = fakePlayer(inv);
+        setField(player, Entity.class, "level", level);
+        setField(player, Entity.class, "position", new Vec3(0, 64, 0));
+        FluidTank source = new FluidTank(1000);
+        source.fill(new FluidStack(Fluids.WATER, 1000), IFluidHandler.FluidAction.EXECUTE);
+        ItemStack bucket = new ItemStack(Items.BUCKET);
+        AttachCapabilitiesEvent<ItemStack> event = new AttachCapabilitiesEvent<>(ItemStack.class, bucket);
+        TestItemFluidHandler bucketHandler = new TestItemFluidHandler(bucket, new FluidTank(1000));
+        event.addCapability(ResourceLocation.fromNamespaceAndPath("selftest", "writeback-bucket"),
+                new SimpleItemProvider(bucketHandler));
+        FluidUtil.tryFillContainer(bucket, source, 1000, player, true);
+        check("bucket fill sound reached the real level",
+                level.recordedSounds.contains(SoundEvents.BUCKET_FILL));
+        FluidUtil.tryEmptyContainer(bucket, source, 1000, player, true);
+        check("bucket empty sound reached the real level",
+                level.recordedSounds.contains(SoundEvents.BUCKET_EMPTY));
+    }
+
+    // ===================== Round15-B: real bucket reflection read =====================
+
+    private static void verifyRealBucketReflection() throws Exception {
+        ItemStack waterBucket = new ItemStack(Items.WATER_BUCKET);
+        Fluid waterContent = BucketPickupHandlerWrapper.readBucketContent(waterBucket.getItem());
+        check("real water bucket reflects its WATER content", waterContent == Fluids.WATER);
+
+        ItemStack lavaBucket = new ItemStack(Items.LAVA_BUCKET);
+        Fluid lavaContent = BucketPickupHandlerWrapper.readBucketContent(lavaBucket.getItem());
+        check("real lava bucket reflects its LAVA content", lavaContent == Fluids.LAVA);
+
+        // The plain empty bucket is a BucketItem whose content is Fluids.EMPTY (vanilla 1.21.1).
+        ItemStack emptyBucket = new ItemStack(Items.BUCKET);
+        Fluid emptyContent = BucketPickupHandlerWrapper.readBucketContent(emptyBucket.getItem());
+        check("generic empty bucket carries EMPTY content", emptyContent == Fluids.EMPTY);
+
+        // End-to-end through the pickup wrapper over a real water block in the in-memory level.
+        InMemoryLevel level = InMemoryLevel.testLevel(false, false);
+        BlockPos pos = new BlockPos(7, 64, 7);
+        level.setBlock(pos, Blocks.WATER.defaultBlockState(), 3);
+        BucketPickup pickup = (BucketPickup) Blocks.WATER;
+        Inventory inv = new Inventory(null);
+        Player player = fakePlayer(inv);
+        BucketPickupHandlerWrapper wrapper = new BucketPickupHandlerWrapper(player, pickup, level, pos);
+        FluidStack picked = wrapper.drain(new FluidStack(Fluids.WATER, 1000),
+                IFluidHandler.FluidAction.EXECUTE);
+        check("real water pickup drains a bucket of WATER",
+                !picked.isEmpty() && picked.getFluid() == Fluids.WATER && picked.getAmount() == 1000);
+    }
+
+    // ===================== Round15-B: interact main/off hand + inventory fallback =====================
+
+    private static void verifyInteractHands() throws Exception {
+        // Players need a non-null level before setItemInHand (the equip path reads level.isClientSide).
+        InMemoryLevel level = InMemoryLevel.testLevel(false, false);
+
+        // Main hand: held container is drained into the destination handler.
+        Inventory mainInv = new Inventory(null);
+        Player mainPlayer = fakePlayer(mainInv);
+        setField(mainPlayer, Entity.class, "level", level);
+        CapabilityAttachBridge.onEntity(mainPlayer);
+
+        FluidTank mainBucketTank = new FluidTank(1000);
+        mainBucketTank.fill(new FluidStack(Fluids.WATER, 400), IFluidHandler.FluidAction.EXECUTE);
+        ItemStack mainBucket = new ItemStack(Items.BUCKET);
+        AttachCapabilitiesEvent<ItemStack> mainEvent = new AttachCapabilitiesEvent<>(ItemStack.class, mainBucket);
+        TestItemFluidHandler mainHandler = new TestItemFluidHandler(mainBucket, mainBucketTank);
+        mainEvent.addCapability(ResourceLocation.fromNamespaceAndPath("selftest", "main-bucket"),
+                new SimpleItemProvider(mainHandler));
+        // Seed the selected (main-hand) slot directly: setItemInHand would walk the real equip
+        // path, which needs a fully constructed ServerPlayer (synched entity data) that the
+        // unsafe-allocated harness deliberately skips.
+        mainInv.setItem(mainInv.selected, mainBucket);
+
+        FluidTank mainDest = new FluidTank(1000);
+        boolean mainOk = FluidUtil.interactWithFluidHandler(mainPlayer, InteractionHand.MAIN_HAND, mainDest);
+        check("main hand interaction succeeds", mainOk);
+        check("main hand destination receives the held fluid", mainDest.getFluidAmount() == 400);
+        check("main hand held container is drained", mainBucketTank.getFluidAmount() == 0);
+
+        // Off hand: the off-hand container path is exercised separately.
+        Inventory offInv = new Inventory(null);
+        Player offPlayer = fakePlayer(offInv);
+        setField(offPlayer, Entity.class, "level", level);
+        CapabilityAttachBridge.onEntity(offPlayer);
+
+        FluidTank offBucketTank = new FluidTank(1000);
+        offBucketTank.fill(new FluidStack(Fluids.LAVA, 300), IFluidHandler.FluidAction.EXECUTE);
+        ItemStack offBucket = new ItemStack(Items.BUCKET);
+        AttachCapabilitiesEvent<ItemStack> offEvent = new AttachCapabilitiesEvent<>(ItemStack.class, offBucket);
+        TestItemFluidHandler offHandler = new TestItemFluidHandler(offBucket, offBucketTank);
+        offEvent.addCapability(ResourceLocation.fromNamespaceAndPath("selftest", "off-bucket"),
+                new SimpleItemProvider(offHandler));
+        offInv.setItem(Inventory.SLOT_OFFHAND, offBucket);
+
+        FluidTank offDest = new FluidTank(1000);
+        boolean offOk = FluidUtil.interactWithFluidHandler(offPlayer, InteractionHand.OFF_HAND, offDest);
+        check("off hand interaction succeeds", offOk);
+        check("off hand destination receives the held fluid", offDest.getFluidAmount() == 300);
+        check("off hand held container is drained", offBucketTank.getFluidAmount() == 0);
+
+        // Empty hand: fall back to the player's attached ITEM_HANDLER inventory lookup.
+        Inventory fallInv = new Inventory(null);
+        Player fallPlayer = fakePlayer(fallInv);
+        setField(fallPlayer, Entity.class, "level", level);
+        CapabilityAttachBridge.onEntity(fallPlayer);
+
+        FluidTank fallBucketTank = new FluidTank(1000);
+        fallBucketTank.fill(new FluidStack(Fluids.WATER, 200), IFluidHandler.FluidAction.EXECUTE);
+        ItemStack fallBucket = new ItemStack(Items.BUCKET);
+        AttachCapabilitiesEvent<ItemStack> fallEvent = new AttachCapabilitiesEvent<>(ItemStack.class, fallBucket);
+        TestItemFluidHandler fallHandler = new TestItemFluidHandler(fallBucket, fallBucketTank);
+        fallEvent.addCapability(ResourceLocation.fromNamespaceAndPath("selftest", "fall-bucket"),
+                new SimpleItemProvider(fallHandler));
+        fallInv.setItem(0, fallBucket);
+
+        FluidTank fallDest = new FluidTank(1000);
+        boolean fallOk = FluidUtil.interactWithFluidHandler(fallPlayer, InteractionHand.MAIN_HAND, fallDest);
+        check("empty hand falls back to inventory lookup", fallOk);
+        check("inventory fallback destination receives the fluid", fallDest.getFluidAmount() == 200);
+        check("inventory fallback writes the drained container back", fallBucketTank.getFluidAmount() == 0);
+
+        // No fluid container anywhere: interaction fails.
+        Inventory emptyInv = new Inventory(null);
+        Player emptyPlayer = fakePlayer(emptyInv);
+        setField(emptyPlayer, Entity.class, "level", level);
+        CapabilityAttachBridge.onEntity(emptyPlayer);
+        FluidTank emptyDest = new FluidTank(1000);
+        check("interaction with no container fails",
+                !FluidUtil.interactWithFluidHandler(emptyPlayer, InteractionHand.MAIN_HAND, emptyDest));
+    }
+
+    // ===================== Round15-B: water vaporization in ultra-warm dimension =====================
+
+    private static void verifyVaporize() throws Exception {
+        InMemoryLevel nether = InMemoryLevel.testLevel(true, false);
+        InMemoryLevel overworld = InMemoryLevel.testLevel(false, false);
+        FluidStack water = new FluidStack(Fluids.WATER, 1000);
+        FluidStack lava = new FluidStack(Fluids.LAVA, 1000);
+
+        check("water vaporizes in an ultra-warm dimension",
+                FluidType.defaultType().isVaporizedOnPlacement(nether, new BlockPos(1, 64, 1), water));
+        check("water does not vaporize in an ordinary dimension",
+                !FluidType.defaultType().isVaporizedOnPlacement(overworld, new BlockPos(1, 64, 1), water));
+        check("lava does not vaporize in an ultra-warm dimension",
+                !FluidType.defaultType().isVaporizedOnPlacement(nether, new BlockPos(1, 64, 1), lava));
+
+        // Placement through the handler: vaporize branch drains the container and plays the
+        // vaporization sound on the real level.
+        Inventory inv = new Inventory(null);
+        Player player = fakePlayer(inv);
+        setField(player, Entity.class, "level", nether);
+        setField(player, Entity.class, "position", new Vec3(0, 64, 0));
+        FluidTank source = new FluidTank(1000);
+        source.fill(water, IFluidHandler.FluidAction.EXECUTE);
+        ItemStack bucket = new ItemStack(Items.BUCKET);
+        AttachCapabilitiesEvent<ItemStack> vaporEvent = new AttachCapabilitiesEvent<>(ItemStack.class, bucket);
+        TestItemFluidHandler vaporHandler = new TestItemFluidHandler(bucket, source);
+        vaporEvent.addCapability(ResourceLocation.fromNamespaceAndPath("selftest", "vapor-bucket"),
+                new SimpleItemProvider(vaporHandler));
+
+        boolean placed = FluidUtil.tryPlaceFluid(player, nether, InteractionHand.MAIN_HAND,
+                new BlockPos(2, 64, 2), vaporHandler, water);
+        check("water placement vaporizes instead of landing", placed);
+        check("vaporization drains the placed container", source.getFluidAmount() == 0);
+        check("vaporization plays the fire-extinguish sound on the level",
+                nether.recordedSounds.contains(SoundEvents.FIRE_EXTINGUISH));
+    }
+
     // ===================== I. world-level capability lookup (round13) =====================
 
     private static void verifyWorldFluidLookup() {
@@ -1003,6 +1278,341 @@ public final class PlatformForgeFluidItemHandlerSelfTest {
         public Object getBlockEntity(BlockPos pos) {
             throw new IllegalStateException("boom");
         }
+    }
+
+    /**
+     * Minimal in-memory {@link Level} for the round15-B world-writeback assertions. The constructor
+     * collaborators (biome manager, world border, damage sources, random) are not initialized in the
+     * standalone harness; the level is allocated without running {@code super(...)} and the only
+     * state the fluid/item paths touch is held in these maps.
+     */
+    private static final class InMemoryLevel extends Level {
+        Map<BlockPos, BlockState> blocks;
+        Map<BlockPos, FluidState> fluids;
+        Map<BlockPos, BlockEntity> blockEntities;
+        List<SoundEvent> recordedSounds;
+        List<BlockPos> destroyedPositions;
+        List<SetBlockRecord> setBlockLog;
+        DimensionType dimensionType;
+
+        private InMemoryLevel() {
+            super(null, null, null, null, null, false, false, 0L, 0);
+        }
+
+        static InMemoryLevel testLevel(boolean ultraWarm, boolean clientSide) throws Exception {
+            InMemoryLevel level = (InMemoryLevel) unsafeAllocate(InMemoryLevel.class);
+            level.blocks = new HashMap<>();
+            level.fluids = new HashMap<>();
+            level.blockEntities = new HashMap<>();
+            level.recordedSounds = new ArrayList<>();
+            level.destroyedPositions = new ArrayList<>();
+            level.setBlockLog = new ArrayList<>();
+            level.dimensionType = testDimension(ultraWarm);
+            setField(level, Level.class, "isClientSide", clientSide);
+            return level;
+        }
+
+        static DimensionType testDimension(boolean ultraWarm) {
+            return new DimensionType(
+                    OptionalLong.empty(),
+                    true, false, ultraWarm, true, 1.0D,
+                    !ultraWarm, ultraWarm,
+                    -64, 384, 384,
+                    TagKey.create(Registries.BLOCK,
+                            ResourceLocation.fromNamespaceAndPath("puzzle", "infiniburn")),
+                    BuiltinDimensionTypes.OVERWORLD_EFFECTS,
+                    0.0F,
+                    new DimensionType.MonsterSettings(false, false, ConstantInt.of(0), 0));
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            return blocks.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+        }
+
+        @Override
+        public FluidState getFluidState(BlockPos pos) {
+            return fluids.getOrDefault(pos, Fluids.EMPTY.defaultFluidState());
+        }
+
+        @Override
+        public BlockEntity getBlockEntity(BlockPos pos) {
+            return blockEntities.get(pos);
+        }
+
+        @Override
+        public boolean setBlock(BlockPos pos, BlockState state, int flags) {
+            BlockPos immutable = pos.immutable();
+            blocks.put(immutable, state);
+            setBlockLog.add(new SetBlockRecord(immutable, state));
+            FluidState fluidState = state.getFluidState();
+            if (fluidState.isEmpty()) {
+                fluids.remove(immutable);
+            } else {
+                fluids.put(immutable, fluidState);
+            }
+            return true;
+        }
+
+        @Override
+        public boolean setBlock(BlockPos pos, BlockState state, int flags, int recursion) {
+            return setBlock(pos, state, flags);
+        }
+
+        @Override
+        public boolean removeBlock(BlockPos pos, boolean drop) {
+            BlockPos immutable = pos.immutable();
+            blocks.put(immutable, Blocks.AIR.defaultBlockState());
+            fluids.remove(immutable);
+            return true;
+        }
+
+        @Override
+        public boolean destroyBlock(BlockPos pos, boolean drop) {
+            BlockPos immutable = pos.immutable();
+            destroyedPositions.add(immutable);
+            blocks.put(immutable, Blocks.AIR.defaultBlockState());
+            fluids.remove(immutable);
+            return true;
+        }
+
+        @Override
+        public void playSound(Player player, BlockPos pos, SoundEvent sound, SoundSource source,
+                float volume, float pitch) {
+            recordedSounds.add(sound);
+        }
+
+        @Override
+        public void playSound(Player player, double x, double y, double z, SoundEvent sound,
+                SoundSource source, float volume, float pitch) {
+            recordedSounds.add(sound);
+        }
+
+        // ---- Level abstracts ----
+
+        @Override
+        public void sendBlockUpdated(BlockPos pos, BlockState oldState, BlockState newState, int flags) {
+        }
+
+        @Override
+        public void playSeededSound(Player player, double x, double y, double z,
+                Holder<SoundEvent> sound, SoundSource source, float volume, float pitch, long seed) {
+        }
+
+        @Override
+        public void playSeededSound(Player player, Entity entity, Holder<SoundEvent> sound,
+                SoundSource source, float volume, float pitch, long seed) {
+        }
+
+        @Override
+        public String gatherChunkSourceStats() {
+            return "in-memory";
+        }
+
+        @Override
+        public Entity getEntity(int id) {
+            return null;
+        }
+
+        @Override
+        public TickRateManager tickRateManager() {
+            return new TickRateManager();
+        }
+
+        @Override
+        public MapItemSavedData getMapData(MapId id) {
+            return null;
+        }
+
+        @Override
+        public void setMapData(MapId id, MapItemSavedData data) {
+        }
+
+        @Override
+        public MapId getFreeMapId() {
+            return null;
+        }
+
+        @Override
+        public void destroyBlockProgress(int id, BlockPos pos, int progress) {
+        }
+
+        @Override
+        public Scoreboard getScoreboard() {
+            return new Scoreboard();
+        }
+
+        @Override
+        public RecipeManager getRecipeManager() {
+            return null;
+        }
+
+        @Override
+        protected LevelEntityGetter<Entity> getEntities() {
+            return null;
+        }
+
+        @Override
+        public PotionBrewing potionBrewing() {
+            return PotionBrewing.EMPTY;
+        }
+
+        // ---- LevelAccessor abstracts ----
+
+        @Override
+        public long nextSubTickCount() {
+            return 0;
+        }
+
+        @Override
+        public LevelTickAccess<Block> getBlockTicks() {
+            return null;
+        }
+
+        @Override
+        public LevelTickAccess<Fluid> getFluidTicks() {
+            return null;
+        }
+
+        @Override
+        public LevelData getLevelData() {
+            return null;
+        }
+
+        @Override
+        public DifficultyInstance getCurrentDifficultyAt(BlockPos pos) {
+            return new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0F);
+        }
+
+        @Override
+        public MinecraftServer getServer() {
+            return null;
+        }
+
+        @Override
+        public ChunkSource getChunkSource() {
+            return null;
+        }
+
+        @Override
+        public RandomSource getRandom() {
+            return RandomSource.create();
+        }
+
+        @Override
+        public void addParticle(ParticleOptions particle, double x, double y, double z,
+                double dx, double dy, double dz) {
+        }
+
+        @Override
+        public void levelEvent(Player player, int type, BlockPos pos, int data) {
+        }
+
+        @Override
+        public void gameEvent(Holder<GameEvent> event, Vec3 pos, GameEvent.Context context) {
+        }
+
+        // ---- LevelReader abstracts ----
+
+        @Override
+        public ChunkAccess getChunk(int x, int z, ChunkStatus status, boolean load) {
+            return null;
+        }
+
+        @Override
+        public boolean hasChunk(int x, int z) {
+            return false;
+        }
+
+        @Override
+        public int getHeight(Heightmap.Types type, int x, int z) {
+            return 256;
+        }
+
+        @Override
+        public int getSkyDarken() {
+            return 0;
+        }
+
+        @Override
+        public BiomeManager getBiomeManager() {
+            return null;
+        }
+
+        @Override
+        public Holder<Biome> getUncachedNoiseBiome(int x, int y, int z) {
+            return null;
+        }
+
+        @Override
+        public DimensionType dimensionType() {
+            return dimensionType;
+        }
+
+        @Override
+        public RegistryAccess registryAccess() {
+            return RegistryAccess.fromRegistryOfRegistries(BuiltInRegistries.REGISTRY);
+        }
+
+        @Override
+        public FeatureFlagSet enabledFeatures() {
+            return FeatureFlagSet.of();
+        }
+
+        // ---- BlockAndTintGetter abstracts ----
+
+        @Override
+        public float getShade(Direction direction, boolean shade) {
+            return 1.0F;
+        }
+
+        @Override
+        public LevelLightEngine getLightEngine() {
+            return null;
+        }
+
+        @Override
+        public int getBlockTint(BlockPos pos, ColorResolver resolver) {
+            return 0;
+        }
+
+        // ---- EntityGetter abstracts ----
+
+        @Override
+        public List<Entity> getEntities(Entity entity, AABB box, Predicate<? super Entity> predicate) {
+            return List.of();
+        }
+
+        @Override
+        public <T extends Entity> List<T> getEntities(EntityTypeTest<Entity, T> test, AABB box,
+                Predicate<? super T> predicate) {
+            return List.of();
+        }
+
+        @Override
+        public List<? extends Player> players() {
+            return List.of();
+        }
+
+        // ---- CollisionGetter abstracts ----
+
+        @Override
+        public WorldBorder getWorldBorder() {
+            return null;
+        }
+
+        @Override
+        public BlockGetter getChunkForCollisions(int x, int z) {
+            return null;
+        }
+
+        @Override
+        public List<VoxelShape> getEntityCollisions(Entity entity, AABB box) {
+            return List.of();
+        }
+    }
+
+    private record SetBlockRecord(BlockPos pos, BlockState state) {
     }
 
     private static final class TestItemProvider implements ICapabilityProvider {

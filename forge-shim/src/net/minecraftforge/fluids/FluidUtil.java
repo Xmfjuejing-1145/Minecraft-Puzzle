@@ -44,6 +44,7 @@ import net.minecraftforge.fluids.capability.wrappers.BucketPickupHandlerWrapper;
 import net.minecraftforge.fluids.capability.wrappers.BlockFluidHandler;
 import net.minecraftforge.fluids.capability.wrappers.LiquidContainerBlockFluidHandler;
 import net.minecraftforge.items.IItemHandler;
+import net.minecraftforge.items.IItemHandlerModifiable;
 import net.minecraftforge.items.ItemHandlerHelper;
 
 import java.util.Optional;
@@ -64,11 +65,12 @@ import java.util.Optional;
  * provider 解析）；{@link #interactWithFluidHandler(Player, InteractionHand, Level, BlockPos, Direction)}
  * 先解析该位置的处理器，再委托给裸处理器重载。</p>
  *
- * <p><b>诚实限制</b>：{@code tryPickUpFluid}/{@code tryPlaceFluid} 的世界写入（替换/破坏方块、
- * 写入流体状态、Nether 汽化判定）在门禁自测里没有可构造的真实 {@code Level} 可实跑，仅以守卫
- * 分支与包装器形状覆盖；{@code interactWithFluidHandler} 的玩家背包查找仍只走手持栈，不经玩家
- * {@code ITEM_HANDLER} 能力；{@link #getFilledBucket} 仅解析水/熔岩桶，带 NBT tag 的流体与自定义
- * 流体桶回退通用桶占位；流体→{@code FluidType} 注册表尚未接线，类型解析走共享兜底类型。</p>
+ * <p><b>诚实限制</b>：世界写入（替换/破坏方块、写入流体状态）在自测里通过一个内存测试
+ * {@code Level} 桩实跑，该桩未初始化生物群系管理器、世界边界、伤害来源等构造器协作者；
+ * {@code interactWithFluidHandler} 的空手路径会回退玩家 {@code ITEM_HANDLER} 背包查找；
+ * {@link #getFilledBucket} 仅解析水/熔岩桶，带 NBT tag 的流体与自定义流体桶回退通用桶占位；
+ * 流体→{@code FluidType} 经静态注册表接线，未注册流体回退共享兜底类型；流体 tag 汽化匹配
+ * 未建模。</p>
  */
 public final class FluidUtil {
 
@@ -326,9 +328,10 @@ public final class FluidUtil {
      *
      * <p>The held stack is first tried as a container being filled from the handler; if that does
      * not fit, the held container is emptied into the handler. On success the updated container
-     * replaces the held stack. The real Forge path resolves the player's {@code ITEM_HANDLER}
-     * capability and routes through the stow variants; that player-inventory lookup is not modeled
-     * in this lane.</p>
+     * replaces the held stack. When the held hand is empty, the lookup falls back to the player's
+     * attached {@code ITEM_HANDLER} inventory: its slots are scanned in order for a stack exposing a
+     * fluid-handler item capability, and the successful container is written back through that
+     * inventory handler.</p>
      */
     public static boolean interactWithFluidHandler(Player player, InteractionHand hand, IFluidHandler handler) {
         if (player == null || hand == null || handler == null) {
@@ -336,7 +339,7 @@ public final class FluidUtil {
         }
         ItemStack held = player.getItemInHand(hand);
         if (held.isEmpty()) {
-            return false;
+            return interactThroughInventory(player, handler);
         }
         FluidActionResult result = tryFillContainer(held, handler, Integer.MAX_VALUE, player, true);
         if (!result.isSuccess()) {
@@ -347,6 +350,35 @@ public final class FluidUtil {
         }
         player.setItemInHand(hand, result.getResult());
         return true;
+    }
+
+    /**
+     * Fallback inventory lookup for an empty hand: scan the player's attached {@code ITEM_HANDLER}
+     * for a fluid-container stack and run the fill/empty interaction against it.
+     */
+    private static boolean interactThroughInventory(Player player, IFluidHandler handler) {
+        IItemHandler inventory = CapabilityAttachBridge.resolve(player, ForgeCapabilities.ITEM_HANDLER, null)
+                .resolve();
+        if (inventory == null) {
+            return false;
+        }
+        for (int slot = 0; slot < inventory.getSlots(); slot++) {
+            ItemStack candidate = inventory.getStackInSlot(slot);
+            if (candidate.isEmpty() || !getFluidHandler(candidate).isPresent()) {
+                continue;
+            }
+            FluidActionResult result = tryFillContainer(candidate, handler, Integer.MAX_VALUE, player, true);
+            if (!result.isSuccess()) {
+                result = tryEmptyContainer(candidate, handler, Integer.MAX_VALUE, player, true);
+            }
+            if (result.isSuccess()) {
+                if (inventory instanceof IItemHandlerModifiable modifiable) {
+                    modifiable.setStackInSlot(slot, result.getResult());
+                }
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

@@ -40,6 +40,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraftforge.items.IItemHandler;
+import net.minecraftforge.items.IItemHandlerModifiable;
 import net.minecraftforge.items.wrapper.PlayerMainInvWrapper;
 
 import java.lang.reflect.Method;
@@ -861,6 +862,17 @@ public final class PlatformForgeFamilyAttachmentSelfTest {
                 CapabilityManager.register(String.class, "probe:unrelated-item-handler", fallback);
         check("fallback provider declines an unrelated token",
                 !CapabilityManager.resolve(fallback, unrelated, null).isPresent());
+
+        // round15-B: the fallback handler is a writable modifiable handler, so the fluid
+        // interaction's inventory write-back can land a drained/updated container back in the
+        // player's main inventory.
+        check("fallback handler supports modifiable write-back",
+                resolved.resolve() instanceof IItemHandlerModifiable);
+        IItemHandlerModifiable modifiable = (IItemHandlerModifiable) resolved.resolve();
+        modifiable.setStackInSlot(0, new ItemStack(net.minecraft.world.item.Items.DIRT, 12));
+        check("modifiable write-back reaches the player inventory", inventory.getItem(0).getCount() == 12);
+        check("modifiable extract empties the slot",
+                modifiable.extractItem(0, 12, false).getCount() == 12 && inventory.getItem(0).isEmpty());
 
         AttachmentService.global().clear(player);
     }

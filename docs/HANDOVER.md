@@ -536,3 +536,46 @@
 - **EventBus**：`@HasResult` 跨监听器合并已证伪并撤销；`EventBusEngine`/`IEventListenerFactory` ASM 装配、`Event.getListenerList()`/`ListenerList`、真实异常策略（回调后重抛，shim 默认隔离继续）、`shutdown()/start()` FML 生命周期挂接仍缺。
 - **其他形状桩**：`RegisterClientCommandsEvent`、`AttachCapabilitiesEvent` 通用派发、`ScreenEvent.Opening`/`GatherComponents` 回写；`ModList.getModFiles()/getModFileById()/getAllScanData()/forEachModFile()/applyForEachModFile()` 仍为形状桩，`getMods()` 返回 `List<ModContainer>`。
 - **样本口径 / JarJar / AT**：同 §24.4（`CoordinatesDisplay` 靠失败链归因跳过、`ClientUtils.getClient()` 未提供、3 个 success 样本 `constructed=false`；AT `private`/`private-f` 不宽化、无映射 SRG 仅日志）。
+
+## 26. 2026-12-21 Forge 残余收尾第二轮（round14 + round15，PR #18 增量）
+
+### 26.1 基线与提交
+
+- 分支 `longtail/forge-r13`（fork `Xmfjuejing-1145/Minecraft-Puzzle`，PR #18 → `SodiumMC:main` @ `094d312`）。
+- 起点 `9216b65`（round13 三提交 `bb9f506` / `c7fc317` / `9216b65`，见 §25）；本轮两批增量：
+  - **round14**（合并提交 `ff966dc`）：`8e79a30` 14-A Architectury 事件桥扩展（32 files, +3317/−159）→ `e167900` 14-B FluidUtil / 物品（13 files, +1097/−33）→ `ff966dc` 14-C EventBus / ModList（13 files, +959/−81）；14-D 为真实运行期验证，无仓库改动。
+  - **round15**（合并提交 `2d464b6`）：`de1a6c6` 15-A Architectury 残余（27 files, +2390/−20）+ `a90bc9e` 自测扩到 187 断言 → `8a6a6ca` 15-B FluidUtil / 物品残余（6 files, +729/−20）→ `2d464b6` 15-C EventBus / ModList 残余（10 files, +666/−28）；15-D 为真实 Netty / 运行期验证，无仓库改动。
+- 每条线在独立 worktree（`E:\Minecraft-Puzzle-wt\r13-{a-arch,b-fluid,c-eventbus,d-e2e}`、`r15-{a-arch,b-fluid,c-eventbus,d-netty}`）完成，分报告与证据在 `E:\_puzzle-scratch\r14\`、`E:\_puzzle-scratch\r15\`；均未触碰 `tools/kernel_gate.sh` 与本文件 / `docs/FORGE_COMPAT.md`（文档由主线在本节整合）。
+- 本轮累计（相对 `9216b65`）：85 files，+9131 / −294（不含本节文档提交）；全部新增 / 修改 Java 文件为 Apache-2.0 + `WIP / experimental` 头。
+
+### 26.2 验证结果（合并树 `2d464b6` 实跑）
+
+- `./build.sh` → EXIT 0
+- `./tools/kernel_gate.sh` → EXIT 0，**1291 checks / 0 failed**：
+  - suite 合计 1197：`patch-rules` 35、`event-bridge` 40、`stub-tracker` 10、`platform-forge-family` 186、`at-srg` 34、`registry` 108、`attachment` 138、`network` 44、`payload-channel` 41、`config` 33、`config-socket` 13、`reload-listeners` 4、`fluid-item-handler` 250、`eventbus-semantics` 51、`architectury-support` 187、`bookshelf-shim` 23；
+  - 另 `kernel-pipeline` 36、`kernel-mapping` 44、`client-only-guard` 14。
+  - 对比 round13 基线（1011）：architectury-support 65 → 187（+122）、fluid-item-handler 192 → 250（+58）、attachment 128 → 138（+10）、eventbus-semantics 28 → 51（+23）、family 169 → 186（+17），其余不变。
+- `./pdt audit` → EXIT 0，problems 0（92 tools / 1303 java / 218 compat）。
+- 运行期（14-D / 15-D，未改仓库代码）：
+  - Conformance Tier A 9/9 PASS；23 个专用服务端样本复跑 `entered_world` 23/23、success 17、skipped 6、failed 0（与 round12 逐项一致）。
+  - 真实玩家进服登录 + 进入世界：**已验证**（两独立 JVM、真实 loopback TCP）。
+  - 真实 MC Netty：收件人路由 `PLAYER`/`ALL`/`TRACKING_CHUNK`/`DIMENSION` 实测收达，`EXCEPT` 选路已跑（单玩家 `recipients=0`），`TRACKING_ENTITY` 未能观测第二追踪者；已注册类型的接收侧 codec 实测解码到达；Fabric `PayloadChannel` 与 Forge `SimpleChannel` C2S 实测到达，NeoForge / Architectury 回包未跑通（6 份日志计数 0）；在线模式认证**阻塞**（无 access token）。
+  - 客户端矩阵：5/6 客户端样本干净进世界（`CoordinatesDisplay` 缺 boxlib `Renderer3D` 抛 `NoClassDefFoundError`）；`chat` / `open_creative` / `pick` / `setblock` 已验证，`place`/`use` 落到副手槽位 36 未被快捷栏扫描而未覆盖，`attack` / 开箱 / 快捷键未覆盖；3 张 854×480 非黑 PNG 截图，无像素差分基线。
+- 未跑：Tier B 在线拉取（Modrinth CDN 超时、7 个 slug 无 1.21.1 Forge 构建）、`./pdt issues --fail-on P0` 在本轮代码树重跑。
+
+### 26.3 改动摘要
+
+- **14-A Architectury 事件桥扩展**（32 files）：`EventFactory` 按 13.0.8 语义重写（Guava `AbstractInvocationHandler`+`Proxy` fan-out、result / compound 首个 interrupt 短路否则 `pass()`、varargs 非空数组抛 `"array must be empty!"`）；`EventHandler.init()` 幂等订阅 `MinecraftForge.EVENT_BUS`（Server 生命周期、server / level / player tick、`PlayerLoggedIn/Out`、`RegisterCommands`、`BlockEvent.Break/EntityPlace`、`LivingDeath/Hurt`、`LootTableLoad`、`PlayerInteract` 四项）；`PlayerEvent` 补齐 15 字段；新增 common 事件（Block / Chat / Chunk / CommandPerform / CommandRegistration / Entity / Explosion / Interaction / Lightning / Loot）、客户端事件（`ClientLifecycleEvent` / `ClientTickEvent` / `ClientPlayerEvent` / `ClientGuiEvent` + `ClientEventHandler`）、ScreenAccess / Value 支撑类型；`SETUP` 经 `FMLCommonSetupEvent` 自动发布；`SERVER_LEVEL_*` 反射订阅 `LevelEvent$Load/$Unload/$Save`；`NetworkManager` typed payload 入站 + `NetworkChannel.register` 绑定接收器；`VanillaBackedRegistrar` pending listener + `LandingReplay`。
+- **14-B FluidUtil / 物品**（13 files）：`FluidUtil.tryPickUpFluid` / `tryPlaceFluid`（两重载）/ `destroyBlockOnFluidPlacement` / `playBucketSound` + `SoundAction(s)` + `BlockFluidHandler` / `BucketPickupHandlerWrapper` / `LiquidContainerBlockFluidHandler`；`FluidType` 音效 / 放置 / 汽化钩子；`CapabilityAttachBridge.onEntity` 对 `Player` 自动挂兜底 `ITEM_HANDLER`（`PlayerItemHandlerProvider`）；`InvWrapper implements INBTSerializable<CompoundTag>`；`PlayerMainInvWrapper.insertItem` 服务端广播容器菜单 / 客户端 `setPopTime`；`giveItemToPlayer` 溢出 drop 自测实跑。
+- **14-C EventBus / ModList**（13 files）：`IEventBusEngine` / `IEventListenerFactory` / `EventBusEngine` / `ListenerList` / `ReflectionListenerFactory` / `NamedEventListener` / `EventListenerHelper`；`Event.getListenerList()`；`ModList.getModFiles()/getModFileById()/getAllScanData()` 轻量快照并接通 `forEachModFile/applyForEachModFile`。
+- **15-A Architectury 残余**（27 files + 自测）：新增 18 个 Forge 事件 / 管线类（`ServerChatEvent`、`CommandEvent`、`LevelEvent` Load/Unload/Save、`ExplosionEvent` Start/Detonate、`ChunkDataEvent` Save/Load、`EntityJoinLevelEvent`、`EntityEnterSectionEvent`、`EntityStruckByLightningEvent`、`FinalizeSpawnEvent`、`AnimalTameEvent`、`AdvancementEvent`、`ItemEntityPickupEvent`、`ItemTossEvent`、`PlayerContainerEvent`、`ClientStartedEvent`、`ClientStoppingEvent`、`ContainerScreenEvent`）；改 `BlockEvent`、`PlayerEvent`、`CustomizeGuiOverlayEvent`；改 `EventHandler` / `ClientEventHandler` / `EventFactory`、新增 `EventFactoryImpl`；`NetworkManager` 补 raw-buffer codec、buffer 双向 flow、live registryAccess 解析；`VanillaBackedRegistrar` 对 staged 未落地条目返回 null；`ArchitecturySupportSelfTest` 扩到 187 断言。
+- **15-B FluidUtil / 物品残余**（6 files）：`FluidType` 静态注册表 + `forStack` + `isVaporizedOnPlacement` 真实逻辑 + `onVaporize` 守卫 + `defaultType` public + `defaultSound` 对 `FLUID_VAPORIZE` 返回 `FIRE_EXTINGUISH`；`FluidStack.getFluidType`；`FluidUtil.interactWithFluidHandler` 空手回退 `ITEM_HANDLER` 背包扫描 + `IItemHandlerModifiable` 写回；`BucketPickupHandlerWrapper.readBucketContent(Item)` 反射读取；自测新增 5 个 section（含 `InMemoryLevel` 真实 `Level` 写入 / 汽化 / 音效 / 真桶反射 / 主手 + 副手 + 背包回退）。
+- **15-C EventBus / ModList 残余**（10 files）：`ASMClassLoader` + `AsmListenerFactory`（ASM 生成 `IEventListener` 包装类）；`EventBus` 默认工厂切 ASM、异常策略改为上报后重抛中止派发；`EventBusEngine` 按 ASM 包装类返回标志 2；`ModContainer` / `ModList` 补齐 forgespi 访问器形状 + `scanModClass` 反射填充注解 / 类集合；`ForgeLifecycleDriver` 新增 `shutdownModBuses()/resumeModBuses()` 并在 `FMLLoadCompleteEvent` 后挂接；`ForgeLoaderSupport` 构造后调用扫描填充。
+
+### 26.4 残余缺口与诚实限制（round14 / round15 后，与 FORGE_COMPAT §7.8 对齐）
+
+- **真实运行期**：在线模式认证阻塞（无 access token）；`TRACKING_ENTITY` 对第二追踪者的投递未观测；raw-buffer 未知 id fallback 未演练；NeoForge `NeoForgePayloads` / Architectury 回包 C2S/S2C 在真实 Netty 未跑通；客户端矩阵 1 个 `CoordinatesDisplay` 缺 boxlib `Renderer3D` 崩溃、`place` / `use` / `attack` / 开箱 / 快捷键未覆盖、无多 mod 客户端矩阵与逐帧 / 像素差分基线；Tier B 在线拉取未恢复。
+- **Architectury**：仍只声明形状、无自动转发（可手动 invoker）的事件：`ChatEvent.*`、`CommandPerformEvent.EVENT`、`BlockEvent.FALLING_LAND`、`EntityEvent.LIVING_CHECK_SPAWN/ADD/ENTER_SECTION/ANIMAL_TAME`、`InteractionEvent.FARMLAND_TRAMPLE`、`ExplosionEvent.*`、`ChunkEvent.*`、`LightningEvent.STRIKE`、其余 14 个 `PlayerEvent` 字段、`CLIENT_STARTED/STOPPING/CLIENT_LEVEL_LOAD`、`DEBUG_TEXT_*` / `RENDER_CONTAINER_*`；`SERVER_LEVEL_*` 反射钩子只实测了类缺失安全跳过 + 手动 invoker；`EventFactory.attachToForge*` 形状桩；raw-buffer receiver 无入站 codec；`registryAccess()` 无头进程走 `BuiltInRegistries` 回退；物品注册表 landing 回放未实跑（以 `minecraft:sound_event` 验证），`get(id)` 对未落地条目仍回退 vanilla 默认；客户端桥只在 headless 进程显式 `init()` 验证。
+- **FluidUtil / 物品**：世界写入 / 方块替换 / `destroyBlockOnFluidPlacement` / 汽化 / 桶音效只在 `InMemoryLevel`（unsafeAllocate）实跑，未对真实服务端 `Level` 实跑；`FluidType` 注册表是进程内静态 Map 非 Forge deferred register；流体 tag 汽化未建模；自定义 `Fluid` 子类以 `Fluids.LAVA` 代测；不发布 `PlayerContainerEvent`；`ItemStackHandler` 仍只有 NBT 快照；复杂组件 NBT 未单独覆盖。
+- **EventBus / ModList**：无 ModLauncher 全局类转换管线（包装类在专用 `ASMClassLoader` 本地 define）；子类 / 访问转换器未落地；源文件启动器 `MemoryClassLoader` 与包装类加载器跨运行时包，非 public 订阅者回退反射（ASM 包装类仍生成并缓存）；真实 forgespi 接口本体不在类路径，仅访问器形状对齐；扫描数据来自已加载类反射，非 jar 字节码；`resumeModBuses()` 仅自测 / 恢复用；`ListenerList` 未建模 `Cache` 复制写与 phase 追踪。
+- **样本口径 / JarJar / AT**：同 §24.4 / §25.4（`CoordinatesDisplay` 靠失败链归因跳过、`ClientUtils.getClient()` 未提供、3 个 success 样本 `constructed=false`；AT `private` / `private-f` 不宽化、无映射 SRG 仅日志）。
